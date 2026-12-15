@@ -3,26 +3,49 @@ package server;
 import db.DatabaseManager;
 import handler.ClientHandler;
 import model.DriverLocation;
+import model.User;
+import model.UserRole;
 
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 public class TransportServer {
 
     private static final int PORT = 9090;
     private final DatabaseManager db;
     private final Set<ClientHandler> passengers = ConcurrentHashMap.newKeySet();
+    private final Map<String, ClientHandler> drivers = new ConcurrentHashMap<>();
     private final Map<String, DriverLocation> lastLocations = new ConcurrentHashMap<>();
+
+    // true when a location changed since the last broadcast
+    private volatile boolean locationsChanged = false;
+    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
 
     public TransportServer() {
         this.db = new DatabaseManager();
     }
 
     public void start() {
-        System.out.println("Sunucu " + PORT + " portunda başlatıldı...");
+        System.out.println("Server started on port " + PORT + "...");
+
+        // Broadcast at most once per second instead of on every location message
+        scheduler.scheduleAtFixedRate(() -> {
+            try {
+                if (locationsChanged) {
+                    locationsChanged = false;
+                    broadcastLocations();
+                }
+            } catch (Exception ex) {
+                // Without this catch, one error would silently stop the scheduler forever
+                System.err.println("Broadcast error: " + ex.getMessage());
+            }
+        }, 1, 1, TimeUnit.SECONDS); // wait 1 second before first broadcast, then work every 1 second
 
         try (ServerSocket serverSocket = new ServerSocket(PORT)) {
             while (true) {
@@ -32,28 +55,36 @@ public class TransportServer {
                 thread.start();
             }
         } catch (Exception ex) {
-            System.err.println("Sunucu hatası: " + ex.getMessage());
+            System.err.println("Server error: " + ex.getMessage());
         }
+    }
+
+    // Returns false if this driver id is already connected (atomic check-and-put)
+    public boolean registerDriver(String driverId, ClientHandler handler) {
+        return drivers.putIfAbsent(driverId, handler) == null;
     }
 
     public void updateDriverLocation(String driverId, DriverLocation location) {
         db.saveDriverLocation(driverId, location);
-        lastLocations.put(driverId, location); // son konumu haritaya koy
-        broadcastLocations(); // tüm yolculara gönder
+        lastLocations.put(driverId, location); // store the latest location
+        locationsChanged = true; // the scheduler will broadcast it
     }
 
     public void addPassenger(ClientHandler handler) {
         passengers.add(handler);
-        handler.send(buildLocationsMessage());
+        handler.send(buildLocationsMessage()); // send current map right away
     }
 
     public void removePassenger(ClientHandler handler) {
         passengers.remove(handler);
     }
 
-    public void removeDriver(String driverId) {
-        lastLocations.remove(driverId);
-        broadcastLocations();
+    // Removes the driver only if this id really belongs to this connection
+    public void removeDriver(String driverId, ClientHandler handler) {
+        if (drivers.remove(driverId, handler)) {
+            lastLocations.remove(driverId);
+            locationsChanged = true;
+        }
     }
 
     private String buildLocationsMessage() {
@@ -72,9 +103,19 @@ public class TransportServer {
         String msg = buildLocationsMessage();
         for (ClientHandler p : passengers) {
             if (!p.send(msg)) {
-                passengers.remove(p);
+                passengers.remove(p); // drop passengers whose connection is broken
             }
         }
+    }
+
+    // --------------------AUTH----------------------
+    public boolean register(String username, String password, String fullName,
+            String phone, String studentNo, UserRole role) {
+        return db.registerUser(username, password, fullName, phone, studentNo, role);
+    }
+
+    public User login(String username, String password) {
+        return db.login(username, password);
     }
 
     public static void main(String[] args) {

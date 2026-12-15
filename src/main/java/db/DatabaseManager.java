@@ -23,22 +23,22 @@ public class DatabaseManager {
     public DatabaseManager() {
         try {
             SQLiteConfig config = new SQLiteConfig();
-            config.enforceForeignKeys(true); // SQLite'ta FK kontrolü varsayılan KAPALI
+            config.enforceForeignKeys(true); // foreign key checks are OFF by default in SQLite
             SQLiteDataSource ds = new SQLiteDataSource(config);
             ds.setUrl("jdbc:sqlite:se360.db");
             conn = ds.getConnection();
             createTables();
         } catch (SQLException e) {
             e.printStackTrace();
-            System.exit(1); // 0 = başarı demek, hata için 1
+            System.exit(1); // 0 means success, so use 1 for an error
         }
     }
 
-    // ======================= TABLOLAR =======================
+    // ======================= TABLES =======================
 
     private void createTables() throws SQLException {
         String[] ddl = {
-                // 1) Kullanıcılar: sürücü ve yolcu (ileride admin) hepsi burada
+                // 1) Users: drivers and passengers (later admins) all live here
                 "CREATE TABLE IF NOT EXISTS users (" +
                         "  id            INTEGER PRIMARY KEY AUTOINCREMENT," +
                         "  username      TEXT NOT NULL UNIQUE," +
@@ -50,7 +50,7 @@ public class DatabaseManager {
                         "  is_banned     INTEGER NOT NULL DEFAULT 0," +
                         "  created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')))",
 
-                // 2) Araçlar: her sürücünün bir aracı
+                // 2) Vehicles: one vehicle per driver
                 "CREATE TABLE IF NOT EXISTS vehicles (" +
                         "  id         INTEGER PRIMARY KEY AUTOINCREMENT," +
                         "  driver_id  INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE," +
@@ -59,7 +59,7 @@ public class DatabaseManager {
                         "  color      TEXT," +
                         "  seat_count INTEGER NOT NULL CHECK (seat_count BETWEEN 1 AND 7))",
 
-                // 3) Yolcunun "beni kampüse götürün" isteği (varış hep kampüs)
+                // 3) Passenger's "take me to campus" request (destination is always the campus)
                 "CREATE TABLE IF NOT EXISTS ride_requests (" +
                         "  id           INTEGER PRIMARY KEY AUTOINCREMENT," +
                         "  passenger_id INTEGER NOT NULL REFERENCES users(id)," +
@@ -71,7 +71,7 @@ public class DatabaseManager {
                         +
                         "  created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime')))",
 
-                // 4) Sürücünün yolculuğu (sefer)
+                // 4) A driver's trip
                 "CREATE TABLE IF NOT EXISTS rides (" +
                         "  id              INTEGER PRIMARY KEY AUTOINCREMENT," +
                         "  driver_id       INTEGER NOT NULL REFERENCES users(id)," +
@@ -85,7 +85,7 @@ public class DatabaseManager {
                         +
                         "  created_at      TEXT NOT NULL DEFAULT (datetime('now','localtime')))",
 
-                // 5) Davet / rezervasyon: sürücü-yolcu eşleşmesi, koltuk burada kilitlenir
+                // 5) Invitation / reservation: driver-passenger match, the seat is locked here
                 "CREATE TABLE IF NOT EXISTS reservations (" +
                         "  id           INTEGER PRIMARY KEY AUTOINCREMENT," +
                         "  ride_id      INTEGER NOT NULL REFERENCES rides(id) ON DELETE CASCADE," +
@@ -97,7 +97,7 @@ public class DatabaseManager {
                         "  created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime'))," +
                         "  UNIQUE (ride_id, passenger_id))",
 
-                // 6) Şikayetler (ileride admin paneli için)
+                // 6) Complaints (for the admin panel later)
                 "CREATE TABLE IF NOT EXISTS complaints (" +
                         "  id          INTEGER PRIMARY KEY AUTOINCREMENT," +
                         "  reporter_id INTEGER NOT NULL REFERENCES users(id)," +
@@ -108,7 +108,7 @@ public class DatabaseManager {
                         "  admin_note  TEXT," +
                         "  created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')))",
 
-                // 7) Sohbet mesajları (bir yolculuğa bağlı)
+                // 7) Chat messages (belong to a trip)
                 "CREATE TABLE IF NOT EXISTS messages (" +
                         "  id        INTEGER PRIMARY KEY AUTOINCREMENT," +
                         "  ride_id   INTEGER NOT NULL REFERENCES rides(id) ON DELETE CASCADE," +
@@ -116,7 +116,7 @@ public class DatabaseManager {
                         "  content   TEXT NOT NULL," +
                         "  sent_at   TEXT NOT NULL DEFAULT (datetime('now','localtime')))",
 
-                // 8) Canlı konum (mevcut tablon, aynen kalıyor)
+                // 8) Live location (existing table, unchanged)
                 "CREATE TABLE IF NOT EXISTS driver_locations (" +
                         "  driver_id  TEXT PRIMARY KEY," +
                         "  latitude   REAL NOT NULL," +
@@ -131,7 +131,7 @@ public class DatabaseManager {
         }
     }
 
-    // ======================= KULLANICI =======================
+    // ======================= USER =======================
 
     public synchronized boolean registerUser(String username, String password, String fullName,
             String phone, String studentNo, UserRole role) {
@@ -147,13 +147,14 @@ public class DatabaseManager {
             ps.executeUpdate();
             return true;
         } catch (SQLException e) {
-            // UNIQUE ihlali: kullanıcı adı veya öğrenci no zaten var
-            System.err.println("Kayıt hatası: " + e.getMessage());
+            // UNIQUE violation: username or student number already exists
+            System.err.println("Signup error: " + e.getMessage());
             return false;
         }
     }
 
-    // Başarılıysa User döner; şifre yanlışsa veya kullanıcı banlıysa null
+    // Returns the User on success; null if the password is wrong or the user is
+    // banned
     public synchronized User login(String username, String password) {
         String sql = "SELECT * FROM users WHERE username = ? AND password_hash = ?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -166,7 +167,7 @@ public class DatabaseManager {
                 return u.banned() ? null : u;
             }
         } catch (SQLException e) {
-            System.err.println("Giriş hatası: " + e.getMessage());
+            System.err.println("Login error: " + e.getMessage());
             return null;
         }
     }
@@ -178,11 +179,11 @@ public class DatabaseManager {
             ps.setInt(2, userId);
             ps.executeUpdate();
         } catch (SQLException e) {
-            System.err.println("Ban hatası: " + e.getMessage());
+            System.err.println("Ban error: " + e.getMessage());
         }
     }
 
-    // ResultSet satırını User record'una çevirir
+    // Converts a ResultSet row into a User record
     private User mapUser(ResultSet rs) throws SQLException {
         return new User(
                 rs.getInt("id"),
@@ -194,7 +195,7 @@ public class DatabaseManager {
                 rs.getInt("is_banned") == 1);
     }
 
-    // ======================= ARAÇ =======================
+    // ======================= VEHICLE =======================
 
     public synchronized boolean addVehicle(int driverId, String plate, String model, String color, int seatCount) {
         String sql = "INSERT INTO vehicles (driver_id, plate, model, color, seat_count) VALUES (?, ?, ?, ?, ?)";
@@ -207,14 +208,14 @@ public class DatabaseManager {
             ps.executeUpdate();
             return true;
         } catch (SQLException e) {
-            System.err.println("Araç ekleme hatası: " + e.getMessage());
+            System.err.println("Add vehicle error: " + e.getMessage());
             return false;
         }
     }
 
-    // ======================= İSTEK / YOLCULUK =======================
+    // ======================= REQUEST / RIDE =======================
 
-    // Yolcu "beni kampüse götürün" der; oluşan isteğin id'sini döner (-1 = hata)
+    // Passenger says "take me to campus"; returns the new request id (-1 = error)
     public synchronized int createRideRequest(int passengerId, String originName,
             double lat, double lon, String wantedTime) {
         String sql = "INSERT INTO ride_requests (passenger_id, origin_name, origin_lat, origin_lon, wanted_time) " +
@@ -230,12 +231,12 @@ public class DatabaseManager {
                 return keys.next() ? keys.getInt(1) : -1;
             }
         } catch (SQLException e) {
-            System.err.println("İstek hatası: " + e.getMessage());
+            System.err.println("Ride request error: " + e.getMessage());
             return -1;
         }
     }
 
-    // Sürücü sefer açar; oluşan seferin id'sini döner (-1 = hata)
+    // Driver creates a trip; returns the new ride id (-1 = error)
     public synchronized int createRide(int driverId, String originName, double lat, double lon,
             String departureTime, int seats, double totalCost) {
         String sql = "INSERT INTO rides (driver_id, origin_name, origin_lat, origin_lon, departure_time, " +
@@ -253,12 +254,12 @@ public class DatabaseManager {
                 return keys.next() ? keys.getInt(1) : -1;
             }
         } catch (SQLException e) {
-            System.err.println("Yolculuk oluşturma hatası: " + e.getMessage());
+            System.err.println("Create ride error: " + e.getMessage());
             return -1;
         }
     }
 
-    // Sürücü yakındaki yolcuyu davet eder
+    // Driver invites a nearby passenger
     public synchronized boolean invitePassenger(int rideId, int passengerId, Integer requestId) {
         String sql = "INSERT INTO reservations (ride_id, passenger_id, request_id) VALUES (?, ?, ?)";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -271,14 +272,15 @@ public class DatabaseManager {
             ps.executeUpdate();
             return true;
         } catch (SQLException e) {
-            System.err.println("Davet hatası: " + e.getMessage());
+            System.err.println("Invite error: " + e.getMessage());
             return false;
         }
     }
 
-    // ===== KOLTUK KİLİTLEME =====
-    // Yolcu daveti kabul eder. Hepsi ya birlikte olur ya hiç olmaz (transaction).
-    // Koltuk kalmadıysa false döner.
+    // ===== SEAT LOCKING =====
+    // Passenger accepts the invitation. Either everything happens or nothing
+    // (transaction).
+    // Returns false if there is no seat left.
     public synchronized boolean acceptInvitation(int reservationId) {
         try {
             conn.setAutoCommit(false);
@@ -293,16 +295,16 @@ public class DatabaseManager {
                         return false;
                     }
                     rideId = rs.getInt("ride_id");
-                    requestId = rs.getInt("request_id"); // NULL ise 0 gelir
+                    requestId = rs.getInt("request_id"); // returns 0 if NULL
                 }
             }
 
-            // Koltuğu düş: "available_seats > 0" şartı sayesinde eksiye inemez
+            // Take a seat: the "available_seats > 0" condition keeps it from going negative
             try (PreparedStatement ps = conn.prepareStatement(
                     "UPDATE rides SET available_seats = available_seats - 1 " +
                             "WHERE id = ? AND available_seats > 0 AND status = 'PLANNED'")) {
                 ps.setInt(1, rideId);
-                if (ps.executeUpdate() == 0) { // koltuk kalmamış
+                if (ps.executeUpdate() == 0) { // no seat left
                     conn.rollback();
                     return false;
                 }
@@ -329,7 +331,7 @@ public class DatabaseManager {
                 conn.rollback();
             } catch (SQLException ignored) {
             }
-            System.err.println("Kabul hatası: " + e.getMessage());
+            System.err.println("Accept error: " + e.getMessage());
             return false;
         } finally {
             try {
@@ -339,7 +341,7 @@ public class DatabaseManager {
         }
     }
 
-    // ======================= ŞİKAYET =======================
+    // ======================= COMPLAINT =======================
 
     public synchronized boolean createComplaint(int reporterId, int reportedId, Integer rideId, String reason) {
         String sql = "INSERT INTO complaints (reporter_id, reported_id, ride_id, reason) VALUES (?, ?, ?, ?)";
@@ -354,12 +356,12 @@ public class DatabaseManager {
             ps.executeUpdate();
             return true;
         } catch (SQLException e) {
-            System.err.println("Şikayet hatası: " + e.getMessage());
+            System.err.println("Complaint error: " + e.getMessage());
             return false;
         }
     }
 
-    // ======================= KONUM (mevcut, aynen) =======================
+    // ======================= LOCATION (unchanged) =======================
 
     public synchronized void saveDriverLocation(String driverId, DriverLocation location) {
         String sql = "INSERT OR REPLACE INTO driver_locations " +
@@ -372,13 +374,13 @@ public class DatabaseManager {
             ps.setDouble(3, location.getLongitude());
             ps.executeUpdate();
         } catch (SQLException e) {
-            System.err.println("Konum kaydetme hatası: " + e.getMessage());
+            System.err.println("Save location error: " + e.getMessage());
         }
     }
 
-    // ======================= YARDIMCI =======================
+    // ======================= HELPERS =======================
 
-    // Şifreyi düz metin saklamıyoruz, SHA-256 özetini saklıyoruz
+    // We don't store the plain password, only its SHA-256 hash
     private static String hashPassword(String password) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");

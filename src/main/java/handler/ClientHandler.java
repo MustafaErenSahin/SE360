@@ -1,6 +1,8 @@
 package handler;
 
 import model.DriverLocation;
+import model.User;
+import model.UserRole;
 import server.TransportServer;
 
 import java.io.BufferedReader;
@@ -28,7 +30,7 @@ public class ClientHandler implements Runnable {
         try (BufferedReader in = new BufferedReader(
                 new InputStreamReader(clientSocket.getInputStream(), StandardCharsets.UTF_8))) {
 
-            // autoFlush = true, println hemen gönderir
+            // autoFlush = true, println sends immediately
             out = new PrintWriter(
                     new OutputStreamWriter(clientSocket.getOutputStream(), StandardCharsets.UTF_8), true);
 
@@ -37,14 +39,14 @@ public class ClientHandler implements Runnable {
                 handleMessage(message);
             }
         } catch (Exception ex) {
-            System.out.println("İstemci bağlantısı kesildi: " + ex.getMessage());
+            System.out.println("Client connection lost: " + ex.getMessage());
         } finally {
             if (driverId != null) {
-                System.out.println("Sürücü ayrıldı: " + driverId);
-                server.removeDriver(driverId);
+                System.out.println("Driver left: " + driverId);
+                server.removeDriver(driverId, this);
             }
             if (passengerId != null) {
-                System.out.println("Yolcu ayrıldı: " + passengerId);
+                System.out.println("Passenger left: " + passengerId);
                 server.removePassenger(this);
             }
             try {
@@ -56,7 +58,7 @@ public class ClientHandler implements Runnable {
         }
     }
 
-    // synchronized: iki sürücü aynı anda konum yollarsa satırlar karışmasın.
+    // synchronized: prevents lines from mixing if two threads send at the same time
     public synchronized boolean send(String msg) {
         if (out == null)
             return false;
@@ -69,20 +71,37 @@ public class ClientHandler implements Runnable {
         if (parts.length == 0) {
             return;
         }
+        if ("LOGIN".equals(parts[0])) {
+            handleLogin(message);
 
-        if ("REGISTER_DRIVER".equals(parts[0]) && parts.length >= 2) {
-            driverId = parts[1].trim();
-            System.out.println("Sürücü bağlandı: " + driverId);
+        } else if ("SIGNUP".equals(parts[0])) {
+            handleSignup(message);
+        }
 
-        } else if ("REGISTER_PASSENGER".equals(parts[0]) && parts.length >= 2) { // YENİ
+        else if ("REGISTER_DRIVER".equals(parts[0]) && parts.length >= 2) {
+            String id = parts[1].trim();
+            if (driverId != null || id.isEmpty()) {
+                send("ERROR|Already registered or empty id");
+                return;
+            }
+            if (!server.registerDriver(id, this)) {
+                System.out.println("Rejected, id already connected: " + id);
+                send("ERROR|This driver id is already connected: " + id);
+                return;
+            }
+            driverId = id;
+            send("REGISTER_OK|" + id);
+            System.out.println("Driver connected: " + driverId);
+
+        } else if ("REGISTER_PASSENGER".equals(parts[0]) && parts.length >= 2) {
             passengerId = parts[1].trim();
-            System.out.println("Yolcu bağlandı: " + passengerId);
+            System.out.println("Passenger connected: " + passengerId);
             server.addPassenger(this);
 
         } else if ("DRIVER_LOC".equals(parts[0]) && parts.length >= 4) {
             String id = parts[1].trim();
             if (!id.equals(driverId)) {
-                System.out.println("Reddedildi, kayıtsız sürücü id: " + id);
+                System.out.println("Rejected, unregistered driver id: " + id);
                 return;
             }
             try {
@@ -90,8 +109,65 @@ public class ClientHandler implements Runnable {
                 double lon = Double.parseDouble(parts[3].trim());
                 server.updateDriverLocation(id, new DriverLocation(lat, lon));
             } catch (NumberFormatException ex) {
-                System.out.println("Geçersiz konum: " + message);
+                System.out.println("Invalid location: " + message);
             }
+        }
+    }
+
+    // LOGIN|username|password
+    private void handleLogin(String message) {
+        String[] p = message.split("\\|", -1); // -1: keep empty fields
+        if (p.length != 3) {
+            send("LOGIN_FAIL|Invalid request");
+            return;
+        }
+        User user = server.login(p[1].trim(), p[2]);
+        if (user == null) {
+            send("LOGIN_FAIL|Wrong username or password, or account is banned");
+            return;
+        }
+        // LOGIN_OK|id|username|fullName|role
+        send("LOGIN_OK|" + user.id() + "|" + user.username() + "|" + user.fullName() + "|" + user.role());
+        System.out.println("Login: " + user.username() + " (" + user.role() + ")");
+    }
+
+    // SIGNUP|username|password|fullName|phone|studentNo|role
+    private void handleSignup(String message) {
+        String[] p = message.split("\\|", -1);
+        if (p.length != 7) {
+            send("SIGNUP_FAIL|Invalid request");
+            return;
+        }
+        String username = p[1].trim();
+        String password = p[2];
+        String fullName = p[3].trim();
+        String phone = p[4].trim();
+        String studentNo = p[5].trim();
+        String roleText = p[6].trim();
+
+        if (username.isEmpty() || fullName.isEmpty()) {
+            send("SIGNUP_FAIL|Username and full name are required");
+            return;
+        }
+        if (password.length() < 4) {
+            send("SIGNUP_FAIL|Password must be at least 4 characters");
+            return;
+        }
+        // Only DRIVER or PASSENGER can sign up; nobody can make themselves ADMIN
+        if (!roleText.equals("DRIVER") && !roleText.equals("PASSENGER")) {
+            send("SIGNUP_FAIL|Invalid role");
+            return;
+        }
+
+        boolean ok = server.register(username, password, fullName,
+                phone.isEmpty() ? null : phone,
+                studentNo.isEmpty() ? null : studentNo, // null, so two empty student numbers don't clash on UNIQUE
+                UserRole.valueOf(roleText));
+        if (ok) {
+            send("SIGNUP_OK|" + username);
+            System.out.println("New user: " + username + " (" + roleText + ")");
+        } else {
+            send("SIGNUP_FAIL|Username or student number already exists");
         }
     }
 }

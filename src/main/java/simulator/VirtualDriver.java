@@ -22,9 +22,12 @@ public class VirtualDriver implements Runnable {
 
     @Override
     public void run() {
+        boolean registered = false;
         try (Socket socket = new Socket("127.0.0.1", 9090);
              PrintWriter out = new PrintWriter(socket.getOutputStream(), true)) {
             out.println("REGISTER_DRIVER|" + driverId);
+            SimulatorStats.connected.incrementAndGet();
+            registered = true;
             while (running) {
                 double dLat = CAMPUS_LAT - lat;
                 double dLon = CAMPUS_LON - lon;
@@ -40,11 +43,20 @@ public class VirtualDriver implements Runnable {
                 }
 
                 out.println("DRIVER_LOC|" + driverId + "|" + lat + "|" + lon);
+                if (out.checkError()) {
+                    throw new java.io.IOException("Connection lost");
+                }
+                SimulatorStats.messagesSent.incrementAndGet();
                 System.out.printf("%s -> %.5f, %.5f (remaining: %.4f)%n", driverId, lat, lon, distance);
                 Thread.sleep(2000); // 2 saniyede bir
             }
         } catch (Exception e) {
             System.out.println(driverId + " error: " + e.getMessage());
+            SimulatorStats.errors.incrementAndGet();
+        }finally {
+            if(registered){
+                SimulatorStats.connected.decrementAndGet();
+            }
         }
     }
 

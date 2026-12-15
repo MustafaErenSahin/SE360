@@ -4,6 +4,7 @@ import javax.swing.*;
 import java.awt.FlowLayout;
 import java.util.ArrayList;
 import java.util.List;
+import javax.swing.Timer;
 
 public class SimulatorPanel extends JFrame {
     private final JSpinner countSpinner = new JSpinner(new SpinnerNumberModel(30, 1, 200, 1));
@@ -11,6 +12,9 @@ public class SimulatorPanel extends JFrame {
     private final JButton stopButton = new JButton("Stop");
     private final JLabel statusLabel = new JLabel("Status: Idle");
     private final List<VirtualDriver> drivers = new ArrayList<>();
+    private final JLabel statsLabel = new JLabel("Connected: 0 | Messages: 0 | Errors: 0");
+
+
 
     public SimulatorPanel() {
         super("SE360 - Simulator");
@@ -20,13 +24,16 @@ public class SimulatorPanel extends JFrame {
         add(startButton);
         add(stopButton);
         add(statusLabel);
+        add(statsLabel);
 
         stopButton.setEnabled(false); // nothing to stop at the beginning
         startButton.addActionListener(e -> startSimulation());
         stopButton.addActionListener(e -> stopSimulation());
 
-        setSize(500, 120);
+        setSize(560, 130);
         setDefaultCloseOperation(EXIT_ON_CLOSE);
+        Timer timer = new Timer(1000, e -> updateStats());
+        timer.start();
     }
 
     private void startSimulation() {
@@ -43,6 +50,7 @@ public class SimulatorPanel extends JFrame {
         startButton.setEnabled(false);
         countSpinner.setEnabled(false);
         stopButton.setEnabled(true);
+
     }
 
     private void stopSimulation() {
@@ -54,6 +62,15 @@ public class SimulatorPanel extends JFrame {
         startButton.setEnabled(true);
         countSpinner.setEnabled(true);
         stopButton.setEnabled(false);
+    }
+
+    private void updateStats(){
+        int connected = SimulatorStats.connected.get();
+        int messages = SimulatorStats.messagesSent.get();
+        int errors = SimulatorStats.errors.get();
+
+        statsLabel.setText("Connected: " + connected + " | Messages: " + messages + " | Errors: " + errors);
+
     }
 
     public static void main(String[] args) {

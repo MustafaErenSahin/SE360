@@ -7,6 +7,7 @@ import ui.PassengerPanel;
 
 import java.awt.CardLayout;
 import javax.swing.JFrame;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 
 public class ClientMainApp extends JFrame {
@@ -21,7 +22,7 @@ public class ClientMainApp extends JFrame {
 
     public ClientMainApp() {
         setTitle("SE360 Ulaşım İstemcisi");
-        setSize(560, 420);
+        setSize(1000, 700);
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         setLocationRelativeTo(null);
 
@@ -50,9 +51,22 @@ public class ClientMainApp extends JFrame {
     }
 
     public static void main(String[] args) {
-        ClientMainApp app = new ClientMainApp();
-        UserSession tempDriverSession = new UserSession("35ABC123", UserRole.DRIVER);
-        app.openScreenForSession(tempDriverSession);
-        app.setVisible(true);
+        javax.swing.SwingUtilities.invokeLater(() -> {
+            ClientMainApp app = new ClientMainApp();
+            String[] options = { "Sürücü", "Yolcu" };
+            int choice = JOptionPane.showOptionDialog(null, "Rol seçin:", "SE360 Giriş",
+                    JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null, options, options[0]);
+
+            UserSession session;
+            if (choice == 1) {
+                String id = JOptionPane.showInputDialog("Yolcu adı:", "yolcu1");
+                session = new UserSession(id == null ? "yolcu1" : id, UserRole.PASSENGER);
+            } else {
+                String id = JOptionPane.showInputDialog("Plaka:", "35ABC123");
+                session = new UserSession(id == null ? "35ABC123" : id, UserRole.DRIVER);
+            }
+            app.openScreenForSession(session);
+            app.setVisible(true);
+        });
     }
 }

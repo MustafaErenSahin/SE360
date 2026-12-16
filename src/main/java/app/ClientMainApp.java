@@ -22,7 +22,6 @@ public class ClientMainApp extends JFrame {
     private final PassengerPanel passengerPanel;
 
     public ClientMainApp() {
-        setTitle("SE360 Ulaşım İstemcisi");
         setSize(1000, 700);
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         setLocationRelativeTo(null);
@@ -42,11 +41,12 @@ public class ClientMainApp extends JFrame {
     public void openScreenForSession(UserSession session) {
         if (session.getRole() == UserRole.DRIVER) {
             driverPanel.bindSession(session);
-            setTitle("SE360 - Sürücü Paneli (" + session.getAccountId() + ")");
+            setTitle("Driver Panel (" + session.getAccountId() + ")");
             cardLayout.show(mainContainer, CARD_DRIVER);
-        } else if (session.getRole() == UserRole.PASSENGER) {
+        }
+        else if (session.getRole() == UserRole.PASSENGER) {
             passengerPanel.bindSession(session);
-            setTitle("SE360 - Yolcu Paneli (" + session.getAccountId() + ")");
+            setTitle("Passenger Panel (" + session.getAccountId() + ")");
             cardLayout.show(mainContainer, CARD_PASSENGER);
         }
     }

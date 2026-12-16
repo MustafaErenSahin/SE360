@@ -28,11 +28,9 @@ import org.jxmapviewer.viewer.WaypointPainter;
 
 public class PassengerPanel extends JPanel {
 
-    // YENİ: İEÜ Balçova kampüsü (yaklaşık koordinat)
+    // IEU Balcova campus (approximate coordinates)
     private static final GeoPosition IEU_CAMPUS = new GeoPosition(38.3878, 27.0434);
 
-    private final JTextField hostField; // "127.0.0.1" box
-    private final JTextField portField; // 9090 box
     private final JButton connectButton;
     private final JLabel accountLabel;
     private final JLabel statusLabel;
@@ -54,13 +52,7 @@ public class PassengerPanel extends JPanel {
         JPanel topPanel = new JPanel(new GridLayout(3, 1));
 
         JPanel connectionPanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        connectionPanel.add(new JLabel("Sunucu:"));
-        hostField = new JTextField("127.0.0.1", 18);
-        connectionPanel.add(hostField);
-        connectionPanel.add(new JLabel("Port:"));
-        portField = new JTextField("9090", 6);
-        connectionPanel.add(portField);
-        connectButton = new JButton("Bağlan");
+        connectButton = new JButton("Connect");
         connectButton.addActionListener(e -> {
             if (connected)
                 disconnectFromServer();
@@ -71,44 +63,44 @@ public class PassengerPanel extends JPanel {
         topPanel.add(connectionPanel);
 
         JPanel infoPanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        accountLabel = new JLabel("Yolcu Hesabı: -");
+        accountLabel = new JLabel("Passenger Account: -");
         infoPanel.add(accountLabel);
-        statusLabel = new JLabel("Durum: Bağlı Değil");
+        statusLabel = new JLabel("Status: Disconnected");
         statusLabel.setForeground(Color.RED);
         infoPanel.add(statusLabel);
         topPanel.add(infoPanel);
 
         JPanel countPanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        countLabel = new JLabel("Aktif Sürücü: 0");
+        countLabel = new JLabel("Active Drivers: 0");
         countPanel.add(countLabel);
         topPanel.add(countPanel);
 
         add(topPanel, BorderLayout.NORTH);
 
-        // ---------- HARİTA ----------
+        // ---------- MAP ----------
         mapViewer = new JXMapViewer();
         DefaultTileFactory tileFactory = new DefaultTileFactory(new OSMTileFactoryInfo());
-        // OSM(), User-Agent'ı olmayan istekleri engeller -> harita gri kalır
+        // OSM blocks requests without a User-Agent -> map stays gray
         tileFactory.setUserAgent("SE360-Carpool-StudentProject/1.0");
         tileFactory.setThreadPoolSize(4);
         mapViewer.setTileFactory(tileFactory);
-        mapViewer.setZoom(6); // küçük sayı = daha yakın
-        mapViewer.setAddressLocation(IEU_CAMPUS); // kampüs merkezli açılsın
+        mapViewer.setZoom(6); // smaller number = closer zoom
+        mapViewer.setAddressLocation(IEU_CAMPUS); // center on campus
 
-        // Fareyle sürükleme + tekerlekle zoom
+        // Pan with mouse drag + zoom with scroll wheel
         MouseInputListener pan = new PanMouseInputListener(mapViewer);
         mapViewer.addMouseListener(pan);
         mapViewer.addMouseMotionListener(pan);
         mapViewer.addMouseWheelListener(new ZoomMouseWheelListenerCursor(mapViewer));
 
-        // İşaretçileri çizen "painter"
+        // Painter that draws markers
         markerPainter = new WaypointPainter<>();
         markerPainter.setRenderer(PassengerPanel::drawMarker);
         markerPainter.setWaypoints(Set.of(campusMarker));
         mapViewer.setOverlayPainter(markerPainter);
 
-        // OSM lisansı gereği atıf
-        JLabel attribution = new JLabel(" © OpenStreetMap katkıcıları");
+        // Attribution required by OSM license
+        JLabel attribution = new JLabel(" © OpenStreetMap contributors");
         attribution.setFont(attribution.getFont().deriveFont(10f));
 
         JPanel mapPanel = new JPanel(new BorderLayout());
@@ -116,7 +108,7 @@ public class PassengerPanel extends JPanel {
         mapPanel.add(attribution, BorderLayout.SOUTH);
         add(mapPanel, BorderLayout.CENTER);
 
-        // Liste sağda
+        // List on the right
         driverListModel = new DefaultListModel<>();
         driverList = new JList<>(driverListModel);
         JScrollPane listScroll = new JScrollPane(driverList);
@@ -126,28 +118,19 @@ public class PassengerPanel extends JPanel {
 
     public void bindSession(UserSession session) {
         this.currentSession = session;
-        accountLabel.setText("Yolcu Hesabı: " + session.getAccountId());
+        accountLabel.setText("Passenger Account: " + session.getAccountId());
     }
 
     private void connectToServer() {
-        String host = hostField.getText().trim();
-        String portText = portField.getText().trim();
-        if (currentSession == null || host.isEmpty() || portText.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Sunucu bilgisi veya oturum eksik.");
-            return;
-        }
-        int port;
-        try {
-            port = Integer.parseInt(portText); // check if port is a valid integer
-        } catch (NumberFormatException ex) {
-            JOptionPane.showMessageDialog(this, "Geçerli bir port girin.");
+        if (currentSession == null) {
+            JOptionPane.showMessageDialog(this, "Session is missing.");
             return;
         }
         connectButton.setEnabled(false); // disable button to prevent multiple clicks
 
         Thread thread = new Thread(() -> {
             try {
-                socket = new Socket(host, port);
+                socket = new Socket(currentSession.getHost(), currentSession.getPort());
                 out = new PrintWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true);
                 BufferedReader in = new BufferedReader(
                         new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
@@ -160,12 +143,12 @@ public class PassengerPanel extends JPanel {
                     handleServerMessage(line);
                 }
             } catch (Exception ex) {
-                System.out.println("Yolcu bağlantı hatası: " + ex.getMessage());
+                System.out.println("Passenger connection error: " + ex.getMessage());
             }
             SwingUtilities.invokeLater(() -> {
                 updateConnectionState(false);
                 driverListModel.clear();
-                countLabel.setText("Aktif Sürücü: 0");
+                countLabel.setText("Active Drivers: 0");
                 markerPainter.setWaypoints(Set.of(campusMarker));
                 mapViewer.repaint();
             });
@@ -190,7 +173,7 @@ public class PassengerPanel extends JPanel {
 
         List<String> rows = new ArrayList<>();
         Set<MapMarker> markers = new HashSet<>();
-        markers.add(campusMarker); // kampüs hep görünsün
+        markers.add(campusMarker); // always show campus
 
         for (String entry : data.split(";")) {
             if (entry.isBlank())
@@ -211,7 +194,7 @@ public class PassengerPanel extends JPanel {
             driverListModel.clear();
             for (String r : rows)
                 driverListModel.addElement(r);
-            countLabel.setText("Aktif Sürücü: " + rows.size());
+            countLabel.setText("Active Drivers: " + rows.size());
             markerPainter.setWaypoints(markers);
             mapViewer.repaint();
         });
@@ -219,21 +202,19 @@ public class PassengerPanel extends JPanel {
 
     private void updateConnectionState(boolean isConnected) {
         connected = isConnected;
-        hostField.setEnabled(!isConnected);
-        portField.setEnabled(!isConnected);
         connectButton.setEnabled(true);
         if (isConnected) {
-            statusLabel.setText("Durum: Bağlı");
+            statusLabel.setText("Status: Connected");
             statusLabel.setForeground(Color.BLUE);
-            connectButton.setText("Bağlantıyı Kes");
+            connectButton.setText("Disconnect");
         } else {
-            statusLabel.setText("Durum: Bağlı Değil");
+            statusLabel.setText("Status: Disconnected");
             statusLabel.setForeground(Color.RED);
-            connectButton.setText("Bağlan");
+            connectButton.setText("Connect");
         }
     }
 
-    // ---------- İşaretçi çizimi ----------
+    // ---------- Marker drawing ----------
     private static void drawMarker(Graphics2D g, JXMapViewer map, MapMarker m) {
         Point2D pt = map.getTileFactory().geoToPixel(m.getPosition(), map.getZoom());
         int x = (int) pt.getX();

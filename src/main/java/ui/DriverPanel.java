@@ -62,6 +62,9 @@ public class DriverPanel extends JPanel {
                         new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true);
 
                 out.println("REGISTER_DRIVER|" + currentSession.getAccountId());
+                if (currentSession.getToken() != null) {
+                    out.println("AUTH|" + currentSession.getToken());
+                }
                 connected = true;
                 toggleButton.setEnabled(true);
             } catch (Exception ex) {

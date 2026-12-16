@@ -19,12 +19,12 @@ public class AuthService {
         this.port = port;
     }
 
-    // Reply: "LOGIN_OK|id|username|fullName|role" or "LOGIN_FAIL|reason"
+    // Reply: "LOGIN_OK|id|studentNo|fullName|role" or "LOGIN_FAIL|reason"
     public String login(String studentNo, String password) throws Exception {
         return sendOnce("LOGIN|" + studentNo + "|" + password);
     }
 
-    // Reply: "SIGNUP_OK|username" or "SIGNUP_FAIL|reason"
+    // Reply: "SIGNUP_OK|studentNo" or "SIGNUP_FAIL|reason"
     public String signup(String studentNo, String password, String firstName, String lastName,
             String phone, String role) throws Exception {
         return sendOnce("SIGNUP|" + studentNo + "|" + password + "|" + firstName + "|" + lastName + "|"

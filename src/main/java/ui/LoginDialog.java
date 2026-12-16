@@ -265,11 +265,12 @@ public class LoginDialog extends JDialog {
                 try {
                     String reply = get();
                     String[] p = reply.split("\\|", -1);
-                    if (p[0].equals("LOGIN_OK") && p.length >= 5) {
-                        // LOGIN_OK|id|username|fullName|role
+                    if (p[0].equals("LOGIN_OK") && p.length >= 6) {
+                        // LOGIN_OK|id|studentNo|fullName|role|token
                         String host = hostField.getText().trim();
                         int port = Integer.parseInt(portField.getText().trim());
-                        session = new UserSession(p[2], UserRole.valueOf(p[4]), host, port);
+                        session = new UserSession(p[2], UserRole.valueOf(p[4]), host, port, Integer.parseInt(p[1]),
+                                p[5]);
                         dispose(); // close the dialog, main() continues
                     } else {
                         showMessage(p.length > 1 ? p[1] : "Login failed.", ERROR);

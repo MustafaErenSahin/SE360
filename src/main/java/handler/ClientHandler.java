@@ -19,6 +19,7 @@ public class ClientHandler implements Runnable {
 
     private final Socket clientSocket;
     private final TransportServer server;
+    private User user; // set after a successful AUTH; null = not logged in on this connection
     private String driverId;
     private String passengerId;
     private PrintWriter out;
@@ -44,6 +45,9 @@ public class ClientHandler implements Runnable {
         } catch (Exception ex) {
             System.out.println("Client connection lost: " + ex.getMessage());
         } finally {
+            if (user != null) {
+                server.userOffline(user.id(), this);
+            }
             if (driverId != null) {
                 System.out.println("Driver left: " + driverId);
                 server.removeDriver(driverId, this);
@@ -79,6 +83,9 @@ public class ClientHandler implements Runnable {
 
         } else if ("SIGNUP".equals(parts[0])) {
             handleSignup(message);
+
+        } else if ("AUTH".equals(parts[0])) {
+            handleAuth(parts);
         }
 
         else if ("REGISTER_DRIVER".equals(parts[0]) && parts.length >= 2) {
@@ -117,7 +124,7 @@ public class ClientHandler implements Runnable {
         }
     }
 
-    // LOGIN|username|password
+    // LOGIN|studentNo|password
     private void handleLogin(String message) {
         String[] p = message.split("\\|", -1); // -1: keep empty fields
         if (p.length != 3) {
@@ -129,12 +136,14 @@ public class ClientHandler implements Runnable {
             send("LOGIN_FAIL|Wrong student number or password, or account is banned");
             return;
         }
-        // LOGIN_OK|id|studentNo|fullName|role
-        send("LOGIN_OK|" + user.id() + "|" + user.studentNo() + "|" + user.fullName() + "|" + user.role());
+        // LOGIN_OK|id|studentNo|fullName|role|token
+        String token = server.createSession(user);
+        send("LOGIN_OK|" + user.id() + "|" + user.studentNo() + "|" + user.fullName() + "|" + user.role() + "|"
+                + token);
         System.out.println("Login: " + user.fullName() + " (" + user.role() + ")");
     }
 
-    // SIGNUP|username|password|fullName|phone|studentNo|role
+    // SIGNUP|studentNo|password|firstName|lastName|phone|role
     private void handleSignup(String message) {
         String[] p = message.split("\\|", -1);
         if (p.length != 7) {
@@ -182,5 +191,21 @@ public class ClientHandler implements Runnable {
             case ALREADY_REGISTERED -> send("SIGNUP_FAIL|This student already has an account");
             default -> send("SIGNUP_FAIL|Server error, try again");
         }
+    }
+
+    // AUTH|token (sent by the panels right after they connect)
+    private void handleAuth(String[] parts) {
+        if (parts.length != 2) {
+            send("AUTH_FAIL|Invalid request");
+            return;
+        }
+        User u = server.authenticate(parts[1].trim(), this);
+        if (u == null) {
+            send("AUTH_FAIL|Invalid or expired session");
+            return;
+        }
+        user = u;
+        send("AUTH_OK|" + u.id() + "|" + u.role());
+        System.out.println("Authenticated: " + u.fullName());
     }
 }

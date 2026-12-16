@@ -34,8 +34,10 @@ public class DriverPanel extends JPanel {
 
         toggleButton.setEnabled(false); // enabled once connected to server
         toggleButton.addActionListener(e -> {
-            if (sharingLocation) stopSharing();
-            else startSharing();
+            if (sharingLocation)
+                stopSharing();
+            else
+                startSharing();
         });
 
         topBar.add(toggleButton);
@@ -50,7 +52,8 @@ public class DriverPanel extends JPanel {
     }
 
     private void connectToServer() {
-        if (currentSession == null) return;
+        if (currentSession == null)
+            return;
 
         Thread connThread = new Thread(() -> {
             try {
@@ -61,8 +64,7 @@ public class DriverPanel extends JPanel {
                 out.println("REGISTER_DRIVER|" + currentSession.getAccountId());
                 connected = true;
                 toggleButton.setEnabled(true);
-            }
-            catch (Exception ex) {
+            } catch (Exception ex) {
                 JOptionPane.showMessageDialog(
                         DriverPanel.this, "Connection error: " + ex.getMessage());
             }
@@ -72,7 +74,8 @@ public class DriverPanel extends JPanel {
     }
 
     private void startSharing() {
-        if (!connected || out == null) return;
+        if (!connected || out == null)
+            return;
 
         sharingLocation = true;
         toggleButton.setText("Stop Sharing");
@@ -89,8 +92,7 @@ public class DriverPanel extends JPanel {
 
                 try {
                     Thread.sleep(5000);
-                }
-                catch (InterruptedException ignored) {
+                } catch (InterruptedException ignored) {
                     break;
                 }
             }

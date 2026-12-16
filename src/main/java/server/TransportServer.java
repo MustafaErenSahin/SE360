@@ -1,6 +1,7 @@
 package server;
 
 import db.DatabaseManager;
+import db.DatabaseManager.SignupResult;
 import handler.ClientHandler;
 import model.DriverLocation;
 import model.User;
@@ -109,13 +110,13 @@ public class TransportServer {
     }
 
     // --------------------AUTH----------------------
-    public boolean register(String username, String password, String fullName,
-            String phone, String studentNo, UserRole role) {
-        return db.registerUser(username, password, fullName, phone, studentNo, role);
+    public SignupResult register(String studentNo, String password, String firstName,
+            String lastName, String phone, UserRole role) {
+        return db.registerUser(studentNo, password, firstName, lastName, phone, role);
     }
 
-    public User login(String username, String password) {
-        return db.login(username, password);
+    public User login(String studentNo, String password) {
+        return db.login(studentNo, password);
     }
 
     public static void main(String[] args) {

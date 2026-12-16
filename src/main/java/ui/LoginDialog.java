@@ -1,5 +1,6 @@
 package ui;
 
+import model.PasswordPolicy;
 import model.UserRole;
 import model.UserSession;
 import service.AuthService;
@@ -31,16 +32,16 @@ public class LoginDialog extends JDialog {
     private final JTextField portField = new JTextField("9090", 4);
 
     // Login tab
-    private final JTextField loginUserField = new JTextField();
+    private final JTextField loginStudentNoField = new JTextField();
     private final JPasswordField loginPassField = new JPasswordField();
     private final JButton loginButton = createPrimaryButton("Login");
 
     // Signup tab
-    private final JTextField suUserField = new JTextField();
-    private final JPasswordField suPassField = new JPasswordField();
-    private final JTextField suNameField = new JTextField();
-    private final JTextField suPhoneField = new JTextField();
     private final JTextField suStudentNoField = new JTextField();
+    private final JTextField suFirstNameField = new JTextField();
+    private final JTextField suLastNameField = new JTextField();
+    private final JPasswordField suPassField = new JPasswordField();
+    private final JTextField suPhoneField = new JTextField();
     private final JComboBox<String> suRoleBox = new JComboBox<>(new String[] { "PASSENGER", "DRIVER" });
     private final JButton signupButton = createPrimaryButton("Create account");
 
@@ -120,7 +121,7 @@ public class LoginDialog extends JDialog {
     private JPanel buildLoginPanel() {
         JPanel form = newFormPanel();
         int row = 0;
-        row = addField(form, row, "Username", loginUserField);
+        row = addField(form, row, "Student no", loginStudentNoField);
         row = addField(form, row, "Password", loginPassField);
         addButton(form, row, loginButton);
         return wrapTop(form);
@@ -129,14 +130,29 @@ public class LoginDialog extends JDialog {
     private JPanel buildSignupPanel() {
         JPanel form = newFormPanel();
         int row = 0;
-        row = addField(form, row, "Username", suUserField);
-        row = addField(form, row, "Password (min 4)", suPassField);
-        row = addField(form, row, "Full name", suNameField);
+        row = addField(form, row, "Student no", suStudentNoField);
+        row = addField(form, row, "First name", suFirstNameField);
+        row = addField(form, row, "Last name", suLastNameField);
+        row = addField(form, row, "Password", suPassField);
+        row = addHint(form, row, PasswordPolicy.RULES_TEXT);
         row = addField(form, row, "Phone (optional)", suPhoneField);
-        row = addField(form, row, "Student no (optional)", suStudentNoField);
         row = addField(form, row, "Role", suRoleBox);
         addButton(form, row, signupButton);
         return wrapTop(form);
+    }
+
+    // Small grey help text under a field
+    private int addHint(JPanel form, int row, String text) {
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridx = 0;
+        c.gridy = row;
+        c.fill = GridBagConstraints.HORIZONTAL;
+        c.insets = new Insets(-6, 0, 10, 0); // pull it up close to the field above
+        JLabel hint = new JLabel("<html><div style='width:" + (FIELD_WIDTH - 70) + "px'>" + text + "</div></html>");
+        hint.setFont(hint.getFont().deriveFont(Font.PLAIN, 11f));
+        hint.setForeground(TEXT_MUTED);
+        form.add(hint, c);
+        return row + 1;
     }
 
     private JPanel newFormPanel() {
@@ -224,13 +240,13 @@ public class LoginDialog extends JDialog {
     }
 
     private void doLogin() {
-        String user = loginUserField.getText().trim();
+        String studentNo = loginStudentNoField.getText().trim();
         String pass = new String(loginPassField.getPassword());
-        if (user.isEmpty() || pass.isEmpty()) {
-            showMessage("Enter username and password.", ERROR);
+        if (studentNo.isEmpty() || pass.isEmpty()) {
+            showMessage("Enter student number and password.", ERROR);
             return;
         }
-        if (hasPipe(user, pass)) {
+        if (hasPipe(studentNo, pass)) {
             showMessage("'|' character is not allowed.", ERROR);
             return;
         }
@@ -240,7 +256,7 @@ public class LoginDialog extends JDialog {
         new SwingWorker<String, Void>() {
             @Override
             protected String doInBackground() throws Exception {
-                return createService().login(user, pass);
+                return createService().login(studentNo, pass);
             }
 
             @Override
@@ -266,22 +282,24 @@ public class LoginDialog extends JDialog {
     }
 
     private void doSignup() {
-        String user = suUserField.getText().trim();
-        String pass = new String(suPassField.getPassword());
-        String name = suNameField.getText().trim();
-        String phone = suPhoneField.getText().trim();
         String studentNo = suStudentNoField.getText().trim();
+        String firstName = suFirstNameField.getText().trim();
+        String lastName = suLastNameField.getText().trim();
+        String pass = new String(suPassField.getPassword());
+        String phone = suPhoneField.getText().trim();
         String role = (String) suRoleBox.getSelectedItem();
 
-        if (user.isEmpty() || name.isEmpty()) {
-            showMessage("Username and full name are required.", ERROR);
+        if (studentNo.isEmpty() || firstName.isEmpty() || lastName.isEmpty()) {
+            showMessage("Student no, first name and last name are required.", ERROR);
             return;
         }
-        if (pass.length() < 4) {
-            showMessage("Password must be at least 4 characters.", ERROR);
+        // Same rules as the server, checked here first so the user gets a quick answer
+        String passwordProblem = PasswordPolicy.check(pass);
+        if (passwordProblem != null) {
+            showMessage(passwordProblem + ".", ERROR);
             return;
         }
-        if (hasPipe(user, pass, name, phone, studentNo)) {
+        if (hasPipe(studentNo, firstName, lastName, pass, phone)) {
             showMessage("'|' character is not allowed.", ERROR);
             return;
         }
@@ -290,7 +308,7 @@ public class LoginDialog extends JDialog {
         new SwingWorker<String, Void>() {
             @Override
             protected String doInBackground() throws Exception {
-                return createService().signup(user, pass, name, phone, studentNo, role);
+                return createService().signup(studentNo, pass, firstName, lastName, phone, role);
             }
 
             @Override
@@ -301,7 +319,7 @@ public class LoginDialog extends JDialog {
                     String[] p = reply.split("\\|", -1);
                     if (p[0].equals("SIGNUP_OK")) {
                         showMessage("Account created. You can log in now.", SUCCESS);
-                        loginUserField.setText(user); // fill the login tab for convenience
+                        loginStudentNoField.setText(studentNo); // fill the login tab for convenience
                         loginPassField.setText("");
                         tabs.setSelectedIndex(0);
                         loginPassField.requestFocusInWindow();
@@ -324,7 +342,9 @@ public class LoginDialog extends JDialog {
 
     private void showMessage(String text, Color color) {
         messageLabel.setForeground(color);
-        messageLabel.setText(text);
+        // <html> lets long messages wrap onto a second line instead of being cut off
+        messageLabel.setText("<html><div style='width:" + (FIELD_WIDTH - 60) + "px'>" + text + "</div></html>");
+        pack();
     }
 
     // SwingWorker wraps errors in ExecutionException; show the real cause

@@ -1,11 +1,14 @@
 package model;
 
 public record User(
-        int id,
-        String username,
-        String fullName,
-        String phone,
-        String studentNo,
-        UserRole role,
-        boolean banned) {
+                int id,
+                String studentNo, // login id (must exist in the school records)
+                String firstName,
+                String lastName,
+                String phone, // optional, may be null
+                UserRole role,
+                boolean banned) {
+        public String fullName() {
+                return firstName + " " + lastName;
+        }
 }

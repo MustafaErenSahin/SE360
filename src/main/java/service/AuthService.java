@@ -20,15 +20,15 @@ public class AuthService {
     }
 
     // Reply: "LOGIN_OK|id|username|fullName|role" or "LOGIN_FAIL|reason"
-    public String login(String username, String password) throws Exception {
-        return sendOnce("LOGIN|" + username + "|" + password);
+    public String login(String studentNo, String password) throws Exception {
+        return sendOnce("LOGIN|" + studentNo + "|" + password);
     }
 
     // Reply: "SIGNUP_OK|username" or "SIGNUP_FAIL|reason"
-    public String signup(String username, String password, String fullName,
-            String phone, String studentNo, String role) throws Exception {
-        return sendOnce("SIGNUP|" + username + "|" + password + "|" + fullName + "|"
-                + phone + "|" + studentNo + "|" + role);
+    public String signup(String studentNo, String password, String firstName, String lastName,
+            String phone, String role) throws Exception {
+        return sendOnce("SIGNUP|" + studentNo + "|" + password + "|" + firstName + "|" + lastName + "|"
+                + phone + "|" + role);
     }
 
     private String sendOnce(String line) throws Exception {

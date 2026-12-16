@@ -1,6 +1,7 @@
 package handler;
 
 import model.DriverLocation;
+import model.PasswordPolicy;
 import model.User;
 import model.UserRole;
 import server.TransportServer;
@@ -11,6 +12,8 @@ import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+
+import db.DatabaseManager.SignupResult;
 
 public class ClientHandler implements Runnable {
 
@@ -123,12 +126,12 @@ public class ClientHandler implements Runnable {
         }
         User user = server.login(p[1].trim(), p[2]);
         if (user == null) {
-            send("LOGIN_FAIL|Wrong username or password, or account is banned");
+            send("LOGIN_FAIL|Wrong student number or password, or account is banned");
             return;
         }
-        // LOGIN_OK|id|username|fullName|role
-        send("LOGIN_OK|" + user.id() + "|" + user.username() + "|" + user.fullName() + "|" + user.role());
-        System.out.println("Login: " + user.username() + " (" + user.role() + ")");
+        // LOGIN_OK|id|studentNo|fullName|role
+        send("LOGIN_OK|" + user.id() + "|" + user.studentNo() + "|" + user.fullName() + "|" + user.role());
+        System.out.println("Login: " + user.fullName() + " (" + user.role() + ")");
     }
 
     // SIGNUP|username|password|fullName|phone|studentNo|role
@@ -138,19 +141,26 @@ public class ClientHandler implements Runnable {
             send("SIGNUP_FAIL|Invalid request");
             return;
         }
-        String username = p[1].trim();
+        String studentNo = p[1].trim();
         String password = p[2];
-        String fullName = p[3].trim();
-        String phone = p[4].trim();
-        String studentNo = p[5].trim();
+        String firstName = p[3].trim();
+        String lastName = p[4].trim();
+        String phone = p[5].trim();
         String roleText = p[6].trim();
 
-        if (username.isEmpty() || fullName.isEmpty()) {
-            send("SIGNUP_FAIL|Username and full name are required");
+        if (studentNo.isEmpty() || firstName.isEmpty() || lastName.isEmpty()) {
+            send("SIGNUP_FAIL|Student number, first name and last name are required");
             return;
         }
-        if (password.length() < 4) {
-            send("SIGNUP_FAIL|Password must be at least 4 characters");
+        // The server checks the password again: never trust the client
+        String passwordProblem = PasswordPolicy.check(password);
+        if (passwordProblem != null) {
+            send("SIGNUP_FAIL|" + passwordProblem);
+            return;
+        }
+        // Phone is optional, but if given it must look like a phone number
+        if (!phone.isEmpty() && !phone.matches("[0-9+ ]{10,15}")) {
+            send("SIGNUP_FAIL|Phone number is not valid");
             return;
         }
         // Only DRIVER or PASSENGER can sign up; nobody can make themselves ADMIN
@@ -159,15 +169,18 @@ public class ClientHandler implements Runnable {
             return;
         }
 
-        boolean ok = server.register(username, password, fullName,
-                phone.isEmpty() ? null : phone,
-                studentNo.isEmpty() ? null : studentNo, // null, so two empty student numbers don't clash on UNIQUE
-                UserRole.valueOf(roleText));
-        if (ok) {
-            send("SIGNUP_OK|" + username);
-            System.out.println("New user: " + username + " (" + roleText + ")");
-        } else {
-            send("SIGNUP_FAIL|Username or student number already exists");
+        SignupResult result = server.register(studentNo, password, firstName, lastName,
+                phone.isEmpty() ? null : phone, UserRole.valueOf(roleText));
+
+        switch (result) {
+            case OK -> {
+                send("SIGNUP_OK|" + studentNo);
+                System.out.println("New user: " + firstName + " " + lastName + " (" + roleText + ")");
+            }
+            case NOT_IN_SCHOOL -> send("SIGNUP_FAIL|Student number not found in school records");
+            case NAME_MISMATCH -> send("SIGNUP_FAIL|Name does not match school records");
+            case ALREADY_REGISTERED -> send("SIGNUP_FAIL|This student already has an account");
+            default -> send("SIGNUP_FAIL|Server error, try again");
         }
     }
 }

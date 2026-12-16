@@ -28,6 +28,7 @@ public class DatabaseManager {
             ds.setUrl("jdbc:sqlite:se360.db");
             conn = ds.getConnection();
             createTables();
+            SchoolRecordsSeeder.seed(conn);
         } catch (SQLException e) {
             e.printStackTrace();
             System.exit(1); // 0 means success, so use 1 for an error
@@ -38,14 +39,21 @@ public class DatabaseManager {
 
     private void createTables() throws SQLException {
         String[] ddl = {
+                // 0) Fake school records: only students listed here can sign up
+                "CREATE TABLE IF NOT EXISTS school_students (" +
+                        "  student_no TEXT PRIMARY KEY," +
+                        "  first_name TEXT NOT NULL," +
+                        "  last_name  TEXT NOT NULL," +
+                        "  department TEXT NOT NULL)",
+
                 // 1) Users: drivers and passengers (later admins) all live here
                 "CREATE TABLE IF NOT EXISTS users (" +
                         "  id            INTEGER PRIMARY KEY AUTOINCREMENT," +
-                        "  username      TEXT NOT NULL UNIQUE," +
+                        "  student_no    TEXT NOT NULL UNIQUE REFERENCES school_students(student_no)," +
                         "  password_hash TEXT NOT NULL," +
-                        "  full_name     TEXT NOT NULL," +
+                        "  first_name    TEXT NOT NULL," +
+                        "  last_name     TEXT NOT NULL," +
                         "  phone         TEXT," +
-                        "  student_no    TEXT UNIQUE," +
                         "  role          TEXT NOT NULL CHECK (role IN ('DRIVER','PASSENGER','ADMIN'))," +
                         "  is_banned     INTEGER NOT NULL DEFAULT 0," +
                         "  created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')))",
@@ -133,32 +141,67 @@ public class DatabaseManager {
 
     // ======================= USER =======================
 
-    public synchronized boolean registerUser(String username, String password, String fullName,
-            String phone, String studentNo, UserRole role) {
-        String sql = "INSERT INTO users (username, password_hash, full_name, phone, student_no, role) " +
+    public enum SignupResult {
+        OK,
+        NOT_IN_SCHOOL, // student number is not in school records
+        NAME_MISMATCH, // number exists but the name is different
+        ALREADY_REGISTERED, // this student already has an account
+        ERROR
+    }
+
+    public synchronized SignupResult registerUser(String studentNo, String password, String firstName,
+            String lastName, String phone, UserRole role) {
+        // 1) Is this student in the school records, and does the name match?
+        String officialFirst, officialLast;
+        String checkSql = "SELECT first_name, last_name FROM school_students WHERE student_no = ?";
+        try (PreparedStatement ps = conn.prepareStatement(checkSql)) {
+            ps.setString(1, studentNo);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return SignupResult.NOT_IN_SCHOOL;
+                }
+                officialFirst = rs.getString("first_name");
+                officialLast = rs.getString("last_name");
+                // equalsIgnoreCase also works for Turkish letters like "ı/I" and "i/İ"
+                boolean sameName = officialFirst.equalsIgnoreCase(firstName)
+                        && officialLast.equalsIgnoreCase(lastName);
+                if (!sameName) {
+                    return SignupResult.NAME_MISMATCH;
+                }
+            }
+        } catch (SQLException e) {
+            System.err.println("Signup check error: " + e.getMessage());
+            return SignupResult.ERROR;
+        }
+
+        // 2) Create the account (UNIQUE student_no stops a second account).
+        // We save the name as written in school records, not as the user typed it.
+        String sql = "INSERT INTO users (student_no, password_hash, first_name, last_name, phone, role) " +
                 "VALUES (?, ?, ?, ?, ?, ?)";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, username);
+            ps.setString(1, studentNo);
             ps.setString(2, hashPassword(password));
-            ps.setString(3, fullName);
-            ps.setString(4, phone);
-            ps.setString(5, studentNo);
+            ps.setString(3, officialFirst);
+            ps.setString(4, officialLast);
+            ps.setString(5, phone);
             ps.setString(6, role.name());
             ps.executeUpdate();
-            return true;
+            return SignupResult.OK;
         } catch (SQLException e) {
-            // UNIQUE violation: username or student number already exists
+            if (e.getMessage() != null && e.getMessage().contains("UNIQUE")) {
+                return SignupResult.ALREADY_REGISTERED;
+            }
             System.err.println("Signup error: " + e.getMessage());
-            return false;
+            return SignupResult.ERROR;
         }
     }
 
     // Returns the User on success; null if the password is wrong or the user is
     // banned
-    public synchronized User login(String username, String password) {
-        String sql = "SELECT * FROM users WHERE username = ? AND password_hash = ?";
+    public synchronized User login(String studentNo, String password) {
+        String sql = "SELECT * FROM users WHERE student_no = ? AND password_hash = ?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, username);
+            ps.setString(1, studentNo);
             ps.setString(2, hashPassword(password));
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next())
@@ -187,10 +230,10 @@ public class DatabaseManager {
     private User mapUser(ResultSet rs) throws SQLException {
         return new User(
                 rs.getInt("id"),
-                rs.getString("username"),
-                rs.getString("full_name"),
-                rs.getString("phone"),
                 rs.getString("student_no"),
+                rs.getString("first_name"),
+                rs.getString("last_name"),
+                rs.getString("phone"),
                 UserRole.valueOf(rs.getString("role")),
                 rs.getInt("is_banned") == 1);
     }

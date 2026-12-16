@@ -6,6 +6,7 @@ import handler.ClientHandler;
 import model.DriverLocation;
 import model.User;
 import model.UserRole;
+import java.util.UUID;
 
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -117,6 +118,40 @@ public class TransportServer {
 
     public User login(String studentNo, String password) {
         return db.login(studentNo, password);
+    }
+
+    // token -> logged-in user (like a wristband given at login)
+    private final Map<String, User> sessions = new ConcurrentHashMap<>();
+    // userId -> that user's live connection (used later to push invitations)
+    private final Map<Integer, ClientHandler> onlineUsers = new ConcurrentHashMap<>();
+
+    // Creates a random, unguessable token for a logged-in user
+    public String createSession(User user) {
+        String token = UUID.randomUUID().toString();
+        sessions.put(token, user);
+        return token;
+    }
+
+    // Checks the token; if valid, remembers this connection as the user's live
+    // connection
+    public User authenticate(String token, ClientHandler handler) {
+        User user = sessions.get(token);
+        if (user != null) {
+            onlineUsers.put(user.id(), handler);
+        }
+        return user;
+    }
+
+    // Called when the connection closes
+    public void userOffline(int userId, ClientHandler handler) {
+        onlineUsers.remove(userId, handler); // remove only if it is still this connection
+    }
+
+    // Sends a message to a user if online; returns false if offline (used in step
+    // 2)
+    public boolean sendToUser(int userId, String msg) {
+        ClientHandler h = onlineUsers.get(userId);
+        return h != null && h.send(msg);
     }
 
     public static void main(String[] args) {

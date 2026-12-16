@@ -136,6 +136,9 @@ public class PassengerPanel extends JPanel {
                         new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
 
                 out.println("REGISTER_PASSENGER|" + currentSession.getAccountId());
+                if (currentSession.getToken() != null) {
+                    out.println("AUTH|" + currentSession.getToken());
+                }
                 SwingUtilities.invokeLater(() -> updateConnectionState(true));
 
                 String line;

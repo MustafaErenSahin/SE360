@@ -2,24 +2,26 @@ package app;
 
 import model.UserRole;
 import model.UserSession;
+import ui.AdminPanel;
 import ui.DriverPanel;
 import ui.LoginDialog;
 import ui.PassengerPanel;
 
 import java.awt.CardLayout;
 import javax.swing.JFrame;
-import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 
 public class ClientMainApp extends JFrame {
 
     private static final String CARD_DRIVER = "DRIVER_VIEW";
     private static final String CARD_PASSENGER = "PASSENGER_VIEW";
+    private static final String CARD_ADMIN = "ADMIN_VIEW";
 
     private final CardLayout cardLayout;
     private final JPanel mainContainer;
     private final DriverPanel driverPanel;
     private final PassengerPanel passengerPanel;
+    private final AdminPanel adminPanel;
 
     public ClientMainApp() {
         setSize(1000, 700);
@@ -31,9 +33,11 @@ public class ClientMainApp extends JFrame {
 
         driverPanel = new DriverPanel();
         passengerPanel = new PassengerPanel();
+        adminPanel = new AdminPanel();
 
         mainContainer.add(driverPanel, CARD_DRIVER);
         mainContainer.add(passengerPanel, CARD_PASSENGER);
+        mainContainer.add(adminPanel, CARD_ADMIN);
 
         add(mainContainer);
     }
@@ -49,6 +53,11 @@ public class ClientMainApp extends JFrame {
             setTitle("Passenger Panel (" + session.getAccountId() + ")");
             cardLayout.show(mainContainer, CARD_PASSENGER);
         }
+        else if (session.getRole() == UserRole.ADMIN) {
+            adminPanel.bindSession(session);
+            setTitle("Admin Panel (" + session.getAccountId() + ")");
+            cardLayout.show(mainContainer, CARD_ADMIN);
+        }
     }
 
     public static void main(String[] args) {
@@ -58,10 +67,6 @@ public class ClientMainApp extends JFrame {
 
             UserSession session = login.getSession();
             if (session == null) { // user closed the window without logging in
-                System.exit(0);
-            }
-            if (session.getRole() == UserRole.ADMIN) {
-                JOptionPane.showMessageDialog(null, "Admin panel is not ready yet.");
                 System.exit(0);
             }
 

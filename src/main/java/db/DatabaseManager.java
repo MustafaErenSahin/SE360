@@ -29,6 +29,7 @@ public class DatabaseManager {
             conn = ds.getConnection();
             createTables();
             SchoolRecordsSeeder.seed(conn);
+            seedAdminAccount();
         } catch (SQLException e) {
             e.printStackTrace();
             System.exit(1); // 0 means success, so use 1 for an error
@@ -423,6 +424,24 @@ public class DatabaseManager {
 
     // ======================= HELPERS =======================
 
+
+    // Creates one demo admin account if it does not exist yet.
+// Nobody can sign up as ADMIN, so the server creates this account itself.
+    private void seedAdminAccount() throws SQLException {
+        // users.student_no is a foreign key, so the school record must exist first
+        String schoolSql = "INSERT OR IGNORE INTO school_students (student_no, first_name, last_name, department) "
+                + "VALUES ('admin', 'System', 'Admin', 'IT Office')";
+        try (Statement st = conn.createStatement()) {
+            st.executeUpdate(schoolSql);
+        }
+
+        String userSql = "INSERT OR IGNORE INTO users (student_no, password_hash, first_name, last_name, role) "
+                + "VALUES ('admin', ?, 'System', 'Admin', 'ADMIN')";
+        try (PreparedStatement ps = conn.prepareStatement(userSql)) {
+            ps.setString(1, hashPassword("Admin123!"));
+            ps.executeUpdate();
+        }
+    }
     // We don't store the plain password, only its SHA-256 hash
     private static String hashPassword(String password) {
         try {

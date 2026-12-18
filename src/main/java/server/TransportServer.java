@@ -22,6 +22,7 @@ public class TransportServer {
     private static final int PORT = 9090;
     private final DatabaseManager db;
     private final Set<ClientHandler> passengers = ConcurrentHashMap.newKeySet();
+    private final Set<ClientHandler> admins = ConcurrentHashMap.newKeySet();
     private final Map<String, ClientHandler> drivers = new ConcurrentHashMap<>();
     private final Map<String, DriverLocation> lastLocations = new ConcurrentHashMap<>();
 
@@ -80,6 +81,14 @@ public class TransportServer {
     public void removePassenger(ClientHandler handler) {
         passengers.remove(handler);
     }
+    public void addAdmin(ClientHandler handler) {
+        admins.add(handler);
+        handler.send(buildLocationsMessage()); // admin sees the map right away
+    }
+
+    public void removeAdmin(ClientHandler handler) {
+        admins.remove(handler);
+    }
 
     // Removes the driver only if this id really belongs to this connection
     public void removeDriver(String driverId, ClientHandler handler) {
@@ -106,6 +115,11 @@ public class TransportServer {
         for (ClientHandler p : passengers) {
             if (!p.send(msg)) {
                 passengers.remove(p); // drop passengers whose connection is broken
+            }
+        }
+        for (ClientHandler a : admins) {
+            if (!a.send(msg)) {
+                admins.remove(a); // drop admins whose connection is broken
             }
         }
     }

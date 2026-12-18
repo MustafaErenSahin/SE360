@@ -22,6 +22,7 @@ public class ClientHandler implements Runnable {
     private User user; // set after a successful AUTH; null = not logged in on this connection
     private String driverId;
     private String passengerId;
+    private boolean watchingAsAdmin; // true after a successful ADMIN_WATCH
     private PrintWriter out;
 
     public ClientHandler(Socket clientSocket, TransportServer server) {
@@ -56,6 +57,10 @@ public class ClientHandler implements Runnable {
                 System.out.println("Passenger left: " + passengerId);
                 server.removePassenger(this);
             }
+            if (watchingAsAdmin) {
+                System.out.println("Admin stopped watching");
+                server.removeAdmin(this);
+            }
             try {
                 if (!clientSocket.isClosed()) {
                     clientSocket.close();
@@ -87,7 +92,15 @@ public class ClientHandler implements Runnable {
         } else if ("AUTH".equals(parts[0])) {
             handleAuth(parts);
         }
-
+        else if ("ADMIN_WATCH".equals(parts[0])) {
+            // Only a logged-in ADMIN may watch the live map
+            if (user == null || user.role() != UserRole.ADMIN) {
+                send("ERROR|Only admins can watch");
+                return;
+            }
+            watchingAsAdmin = true;
+            server.addAdmin(this);
+        }
         else if ("REGISTER_DRIVER".equals(parts[0]) && parts.length >= 2) {
             String id = parts[1].trim();
             if (driverId != null || id.isEmpty()) {

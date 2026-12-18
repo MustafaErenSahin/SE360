@@ -14,7 +14,9 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 
 public class DatabaseManager {
 
@@ -225,6 +227,20 @@ public class DatabaseManager {
         } catch (SQLException e) {
             System.err.println("Ban error: " + e.getMessage());
         }
+    }
+    // Returns every user (for the admin panel), newest first
+    public synchronized List<User> listUsers() {
+        List<User> users = new ArrayList<>();
+        String sql = "SELECT * FROM users ORDER BY id DESC";
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            while (rs.next()) {
+                users.add(mapUser(rs));
+            }
+        } catch (SQLException e) {
+            System.err.println("List users error: " + e.getMessage());
+        }
+        return users;
     }
 
     // Converts a ResultSet row into a User record

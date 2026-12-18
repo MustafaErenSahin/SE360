@@ -6,6 +6,8 @@ import handler.ClientHandler;
 import model.DriverLocation;
 import model.User;
 import model.UserRole;
+
+import java.util.List;
 import java.util.UUID;
 
 import java.net.ServerSocket;
@@ -123,7 +125,18 @@ public class TransportServer {
             }
         }
     }
+    // --------------------ADMIN----------------------
+    public List<User> listUsers() {
+        return db.listUsers();
+    }
 
+    public void setUserBanned(int userId, boolean banned) {
+        db.setBanned(userId, banned);
+        if (banned) {
+            // Throw away the banned user's tokens so they cannot AUTH again
+            sessions.values().removeIf(u -> u.id() == userId);
+        }
+    }
     // --------------------AUTH----------------------
     public SignupResult register(String studentNo, String password, String firstName,
             String lastName, String phone, UserRole role) {

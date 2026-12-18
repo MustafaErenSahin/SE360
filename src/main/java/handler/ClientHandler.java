@@ -77,7 +77,10 @@ public class ClientHandler implements Runnable {
         out.println(msg);
         return !out.checkError();
     }
-
+    // True only if this connection has logged in (AUTH) as an ADMIN
+    private boolean isAdmin() {
+        return user != null && user.role() == UserRole.ADMIN;
+    }
     private void handleMessage(String message) {
         String[] parts = message.split("\\|");
         if (parts.length == 0) {
@@ -94,12 +97,47 @@ public class ClientHandler implements Runnable {
         }
         else if ("ADMIN_WATCH".equals(parts[0])) {
             // Only a logged-in ADMIN may watch the live map
-            if (user == null || user.role() != UserRole.ADMIN) {
+            if (!isAdmin()) {
                 send("ERROR|Only admins can watch");
                 return;
             }
             watchingAsAdmin = true;
             server.addAdmin(this);
+        }
+        else if ("ADMIN_USERS".equals(parts[0])) {
+            if (!isAdmin()) {
+                send("ERROR|Admins only");
+                return;
+            }
+            // USERS|id,studentNo,name,role,banned;...
+            StringBuilder sb = new StringBuilder("USERS|");
+            for (User u : server.listUsers()) {
+                sb.append(u.id()).append(',')
+                        .append(u.studentNo()).append(',')
+                        .append(u.fullName()).append(',')
+                        .append(u.role()).append(',')
+                        .append(u.banned()).append(';');
+            }
+            send(sb.toString());
+        }
+        else if ("ADMIN_BAN".equals(parts[0]) && parts.length == 3) {
+            if (!isAdmin()) {
+                send("ERROR|Admins only");
+                return;
+            }
+            try {
+                int targetId = Integer.parseInt(parts[1].trim());
+                boolean banned = Boolean.parseBoolean(parts[2].trim());
+                if (targetId == user.id()) {
+                    send("ERROR|You cannot ban yourself");
+                    return;
+                }
+                server.setUserBanned(targetId, banned);
+                send("BAN_OK|" + targetId + "|" + banned);
+                System.out.println("Admin set banned=" + banned + " for user " + targetId);
+            } catch (NumberFormatException ex) {
+                send("ERROR|Invalid user id");
+            }
         }
         else if ("REGISTER_DRIVER".equals(parts[0]) && parts.length >= 2) {
             String id = parts[1].trim();

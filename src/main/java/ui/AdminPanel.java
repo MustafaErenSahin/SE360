@@ -2,13 +2,16 @@ package ui;
 
 import javax.swing.*;
 import javax.swing.event.MouseInputListener;
-import java.awt.BorderLayout;
+import javax.swing.table.DefaultTableModel;
+import java.awt.*;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -26,6 +29,9 @@ public class AdminPanel extends JPanel {
     private static final GeoPosition IEU_CAMPUS = new GeoPosition(38.3878, 27.0434);
     private final JXMapViewer mapViewer;
     private final WaypointPainter<Waypoint> markerPainter;
+    private final DefaultTableModel usersModel; // the data behind the table
+    private final JTable usersTable;
+    private volatile PrintWriter out; // set when connected, null when not
 
 
     public AdminPanel() {
@@ -38,17 +44,47 @@ public class AdminPanel extends JPanel {
         mapViewer.setTileFactory(tileFactory);
         mapViewer.setZoom(6);
         mapViewer.setAddressLocation(IEU_CAMPUS);
+
         // Drag with the mouse to move, scroll wheel to zoom
         MouseInputListener pan = new PanMouseInputListener(mapViewer);
         mapViewer.addMouseListener(pan);
         mapViewer.addMouseMotionListener(pan);
         mapViewer.addMouseWheelListener(new ZoomMouseWheelListenerCursor(mapViewer));
+
         // Painter draws a pin for every waypoint in its set
         markerPainter = new WaypointPainter<>();
         markerPainter.setWaypoints(Set.of(new DefaultWaypoint(IEU_CAMPUS)));
         mapViewer.setOverlayPainter(markerPainter);
+
+        // Users tab: a read-only table of all accounts
+        usersModel = new DefaultTableModel(new String[] { "ID", "Student No", "Name", "Role", "Banned" }, 0) {
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return false; // admin cannot type into cells, only use buttons
+            }
+        };
+        usersTable = new JTable(usersModel);
+        JPanel usersPanel = new JPanel(new BorderLayout());
+        usersPanel.add(new JScrollPane(usersTable), BorderLayout.CENTER);
+
+        JButton refreshButton = new JButton("Refresh");
+        JButton banButton = new JButton("Ban");
+        JButton unbanButton = new JButton("Unban");
+
+        refreshButton.addActionListener(e -> sendToServer("ADMIN_USERS"));
+
+        banButton.addActionListener(e -> changeBan(true));
+        unbanButton.addActionListener(e -> changeBan(false));
+
+        JPanel userButtons = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        userButtons.add(refreshButton);
+        userButtons.add(banButton);
+        userButtons.add(unbanButton);
+        usersPanel.add(userButtons, BorderLayout.SOUTH);
+
         JTabbedPane tabs = new JTabbedPane();
         tabs.addTab("Live Map", mapViewer);
+        tabs.addTab("Users", usersPanel);
         tabs.addTab("Complaints", new JLabel("Complaints will be here"));
         tabs.addTab("Statistics", new JLabel("Statistics will be here"));
         add(tabs, BorderLayout.CENTER);
@@ -61,12 +97,13 @@ public class AdminPanel extends JPanel {
     private void connectToServer() {
         Thread thread = new Thread(() -> {
             try (Socket socket = new Socket(currentSession.getHost(), currentSession.getPort())) {
-                PrintWriter out = new PrintWriter(
+                 out = new PrintWriter(
                         new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true);
                 BufferedReader in = new BufferedReader(
                         new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
                 out.println("AUTH|" + currentSession.getToken()); // 1) who am I
                 out.println("ADMIN_WATCH");// 2) send me the map
+                out.println("ADMIN_USERS"); // 3) load the user table once at start
                 String line;
                 while ((line = in.readLine()) != null) {
                     handleServerMessage(line);
@@ -80,8 +117,33 @@ public class AdminPanel extends JPanel {
         thread.setDaemon(true);
         thread.start();
     }
+    // Sends one line to the server; does nothing if not connected
+    private void sendToServer(String msg) {
+        PrintWriter o = out;
+        if (o != null) {
+            o.println(msg);
+        }
+    }
+    // Bans or unbans the user selected in the table
+    private void changeBan(boolean banned) {
+        int row = usersTable.getSelectedRow();
+        if (row < 0) {
+            JOptionPane.showMessageDialog(this, "Select a user first.");
+            return;
+        }
+        String userId = (String) usersModel.getValueAt(row, 0); // column 0 = ID
+        sendToServer("ADMIN_BAN|" + userId + "|" + banned);
+    }
     // Format: LOCATIONS|id,lat,lon;id,lat,lon;
     private void handleServerMessage(String line) {
+        if (line.startsWith("BAN_OK|")) {
+            sendToServer("ADMIN_USERS"); // reload the table to show the new state
+            return;
+        }
+        if (line.startsWith("USERS|")) {
+            showUsers(line.substring("USERS|".length()));
+            return;
+        }
         if (!line.startsWith("LOCATIONS|")) {
             return; // not a location message, ignore it
         }
@@ -110,5 +172,22 @@ public class AdminPanel extends JPanel {
         });
 
         }
+
+    // data format: id,studentNo,name,role,banned;id,studentNo,name,role,banned;
+    private void showUsers(String data) {
+        List<String[]> rows = new ArrayList<>();
+        for (String entry : data.split(";")) {
+            String[] p = entry.split(",");
+            if (p.length == 5) {
+                rows.add(p);
+            }
+        }
+        SwingUtilities.invokeLater(() -> {
+            usersModel.setRowCount(0); // clear old rows
+            for (String[] r : rows) {
+                usersModel.addRow(r);
+            }
+        });
+    }
     }
 

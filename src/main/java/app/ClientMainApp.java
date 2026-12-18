@@ -6,7 +6,6 @@ import ui.AdminPanel;
 import ui.DriverPanel;
 import ui.LoginDialog;
 import ui.PassengerPanel;
-
 import java.awt.CardLayout;
 import javax.swing.JFrame;
 import javax.swing.JPanel;

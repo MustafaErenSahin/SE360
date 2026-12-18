@@ -3,10 +3,12 @@ package app;
 import model.UserRole;
 import model.UserSession;
 import ui.DriverPanel;
+import ui.LoginDialog;
 import ui.PassengerPanel;
 
 import java.awt.CardLayout;
 import javax.swing.JFrame;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 
 public class ClientMainApp extends JFrame {
@@ -20,8 +22,7 @@ public class ClientMainApp extends JFrame {
     private final PassengerPanel passengerPanel;
 
     public ClientMainApp() {
-        setTitle("SE360 Ulaşım İstemcisi");
-        setSize(560, 420);
+        setSize(1000, 700);
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         setLocationRelativeTo(null);
 
@@ -40,19 +41,33 @@ public class ClientMainApp extends JFrame {
     public void openScreenForSession(UserSession session) {
         if (session.getRole() == UserRole.DRIVER) {
             driverPanel.bindSession(session);
-            setTitle("SE360 - Sürücü Paneli (" + session.getAccountId() + ")");
+            setTitle("Driver Panel (" + session.getAccountId() + ")");
             cardLayout.show(mainContainer, CARD_DRIVER);
-        } else if (session.getRole() == UserRole.PASSENGER) {
+        }
+        else if (session.getRole() == UserRole.PASSENGER) {
             passengerPanel.bindSession(session);
-            setTitle("SE360 - Yolcu Paneli (" + session.getAccountId() + ")");
+            setTitle("Passenger Panel (" + session.getAccountId() + ")");
             cardLayout.show(mainContainer, CARD_PASSENGER);
         }
     }
 
     public static void main(String[] args) {
-        ClientMainApp app = new ClientMainApp();
-        UserSession tempDriverSession = new UserSession("35ABC123", UserRole.DRIVER);
-        app.openScreenForSession(tempDriverSession);
-        app.setVisible(true);
+        javax.swing.SwingUtilities.invokeLater(() -> {
+            LoginDialog login = new LoginDialog();
+            login.setVisible(true); // modal: waits here until the dialog closes
+
+            UserSession session = login.getSession();
+            if (session == null) { // user closed the window without logging in
+                System.exit(0);
+            }
+            if (session.getRole() == UserRole.ADMIN) {
+                JOptionPane.showMessageDialog(null, "Admin panel is not ready yet.");
+                System.exit(0);
+            }
+
+            ClientMainApp app = new ClientMainApp();
+            app.openScreenForSession(session);
+            app.setVisible(true);
+        });
     }
 }

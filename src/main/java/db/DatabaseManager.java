@@ -1,12 +1,20 @@
 package db;
 
 import model.DriverLocation;
+import model.User;
+import model.UserRole;
+import org.sqlite.SQLiteConfig;
 import org.sqlite.SQLiteDataSource;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.HexFormat;
 
 public class DatabaseManager {
 
@@ -14,27 +22,389 @@ public class DatabaseManager {
 
     public DatabaseManager() {
         try {
-            SQLiteDataSource ds = new SQLiteDataSource();
+            SQLiteConfig config = new SQLiteConfig();
+            config.enforceForeignKeys(true); // foreign key checks are OFF by default in SQLite
+            SQLiteDataSource ds = new SQLiteDataSource(config);
             ds.setUrl("jdbc:sqlite:se360.db");
             conn = ds.getConnection();
-            createTable();
+            createTables();
+            SchoolRecordsSeeder.seed(conn);
         } catch (SQLException e) {
             e.printStackTrace();
-            System.exit(0);
+            System.exit(1); // 0 means success, so use 1 for an error
         }
     }
 
-    private void createTable() throws SQLException {
-        String sql = "CREATE TABLE IF NOT EXISTS driver_locations (" +
-                "driver_id TEXT PRIMARY KEY, " +
-                "latitude REAL NOT NULL, " +
-                "longitude REAL NOT NULL, " +
-                "updated_at TEXT NOT NULL)";
+    // ======================= TABLES =======================
+
+    private void createTables() throws SQLException {
+        String[] ddl = {
+                // 0) Fake school records: only students listed here can sign up
+                "CREATE TABLE IF NOT EXISTS school_students (" +
+                        "  student_no TEXT PRIMARY KEY," +
+                        "  first_name TEXT NOT NULL," +
+                        "  last_name  TEXT NOT NULL," +
+                        "  department TEXT NOT NULL)",
+
+                // 1) Users: drivers and passengers (later admins) all live here
+                "CREATE TABLE IF NOT EXISTS users (" +
+                        "  id            INTEGER PRIMARY KEY AUTOINCREMENT," +
+                        "  student_no    TEXT NOT NULL UNIQUE REFERENCES school_students(student_no)," +
+                        "  password_hash TEXT NOT NULL," +
+                        "  first_name    TEXT NOT NULL," +
+                        "  last_name     TEXT NOT NULL," +
+                        "  phone         TEXT," +
+                        "  role          TEXT NOT NULL CHECK (role IN ('DRIVER','PASSENGER','ADMIN'))," +
+                        "  is_banned     INTEGER NOT NULL DEFAULT 0," +
+                        "  created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')))",
+
+                // 2) Vehicles: one vehicle per driver
+                "CREATE TABLE IF NOT EXISTS vehicles (" +
+                        "  id         INTEGER PRIMARY KEY AUTOINCREMENT," +
+                        "  driver_id  INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE," +
+                        "  plate      TEXT NOT NULL UNIQUE," +
+                        "  model      TEXT," +
+                        "  color      TEXT," +
+                        "  seat_count INTEGER NOT NULL CHECK (seat_count BETWEEN 1 AND 7))",
+
+                // 3) Passenger's "take me to campus" request (destination is always the campus)
+                "CREATE TABLE IF NOT EXISTS ride_requests (" +
+                        "  id           INTEGER PRIMARY KEY AUTOINCREMENT," +
+                        "  passenger_id INTEGER NOT NULL REFERENCES users(id)," +
+                        "  origin_name  TEXT," +
+                        "  origin_lat   REAL NOT NULL," +
+                        "  origin_lon   REAL NOT NULL," +
+                        "  wanted_time  TEXT NOT NULL," +
+                        "  status       TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN','MATCHED','CANCELLED','EXPIRED')),"
+                        +
+                        "  created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime')))",
+
+                // 4) A driver's trip
+                "CREATE TABLE IF NOT EXISTS rides (" +
+                        "  id              INTEGER PRIMARY KEY AUTOINCREMENT," +
+                        "  driver_id       INTEGER NOT NULL REFERENCES users(id)," +
+                        "  origin_name     TEXT," +
+                        "  origin_lat      REAL NOT NULL," +
+                        "  origin_lon      REAL NOT NULL," +
+                        "  departure_time  TEXT NOT NULL," +
+                        "  available_seats INTEGER NOT NULL CHECK (available_seats >= 0)," +
+                        "  total_cost      REAL NOT NULL DEFAULT 0," +
+                        "  status          TEXT NOT NULL DEFAULT 'PLANNED' CHECK (status IN ('PLANNED','ONGOING','COMPLETED','CANCELLED')),"
+                        +
+                        "  created_at      TEXT NOT NULL DEFAULT (datetime('now','localtime')))",
+
+                // 5) Invitation / reservation: driver-passenger match, the seat is locked here
+                "CREATE TABLE IF NOT EXISTS reservations (" +
+                        "  id           INTEGER PRIMARY KEY AUTOINCREMENT," +
+                        "  ride_id      INTEGER NOT NULL REFERENCES rides(id) ON DELETE CASCADE," +
+                        "  passenger_id INTEGER NOT NULL REFERENCES users(id)," +
+                        "  request_id   INTEGER REFERENCES ride_requests(id)," +
+                        "  status       TEXT NOT NULL DEFAULT 'INVITED' CHECK (status IN ('INVITED','ACCEPTED','REJECTED','CANCELLED')),"
+                        +
+                        "  cost_share   REAL NOT NULL DEFAULT 0," +
+                        "  created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime'))," +
+                        "  UNIQUE (ride_id, passenger_id))",
+
+                // 6) Complaints (for the admin panel later)
+                "CREATE TABLE IF NOT EXISTS complaints (" +
+                        "  id          INTEGER PRIMARY KEY AUTOINCREMENT," +
+                        "  reporter_id INTEGER NOT NULL REFERENCES users(id)," +
+                        "  reported_id INTEGER NOT NULL REFERENCES users(id)," +
+                        "  ride_id     INTEGER REFERENCES rides(id)," +
+                        "  reason      TEXT NOT NULL," +
+                        "  status      TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN','RESOLVED','REJECTED'))," +
+                        "  admin_note  TEXT," +
+                        "  created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')))",
+
+                // 7) Chat messages (belong to a trip)
+                "CREATE TABLE IF NOT EXISTS messages (" +
+                        "  id        INTEGER PRIMARY KEY AUTOINCREMENT," +
+                        "  ride_id   INTEGER NOT NULL REFERENCES rides(id) ON DELETE CASCADE," +
+                        "  sender_id INTEGER NOT NULL REFERENCES users(id)," +
+                        "  content   TEXT NOT NULL," +
+                        "  sent_at   TEXT NOT NULL DEFAULT (datetime('now','localtime')))",
+
+                // 8) Live location (existing table, unchanged)
+                "CREATE TABLE IF NOT EXISTS driver_locations (" +
+                        "  driver_id  TEXT PRIMARY KEY," +
+                        "  latitude   REAL NOT NULL," +
+                        "  longitude  REAL NOT NULL," +
+                        "  updated_at TEXT NOT NULL)"
+        };
 
         try (Statement stmt = conn.createStatement()) {
-            stmt.executeUpdate(sql);
+            for (String sql : ddl) {
+                stmt.executeUpdate(sql);
+            }
         }
     }
+
+    // ======================= USER =======================
+
+    public enum SignupResult {
+        OK,
+        NOT_IN_SCHOOL, // student number is not in school records
+        NAME_MISMATCH, // number exists but the name is different
+        ALREADY_REGISTERED, // this student already has an account
+        ERROR
+    }
+
+    public synchronized SignupResult registerUser(String studentNo, String password, String firstName,
+            String lastName, String phone, UserRole role) {
+        // 1) Is this student in the school records, and does the name match?
+        String officialFirst, officialLast;
+        String checkSql = "SELECT first_name, last_name FROM school_students WHERE student_no = ?";
+        try (PreparedStatement ps = conn.prepareStatement(checkSql)) {
+            ps.setString(1, studentNo);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return SignupResult.NOT_IN_SCHOOL;
+                }
+                officialFirst = rs.getString("first_name");
+                officialLast = rs.getString("last_name");
+                // equalsIgnoreCase also works for Turkish letters like "ı/I" and "i/İ"
+                boolean sameName = officialFirst.equalsIgnoreCase(firstName)
+                        && officialLast.equalsIgnoreCase(lastName);
+                if (!sameName) {
+                    return SignupResult.NAME_MISMATCH;
+                }
+            }
+        } catch (SQLException e) {
+            System.err.println("Signup check error: " + e.getMessage());
+            return SignupResult.ERROR;
+        }
+
+        // 2) Create the account (UNIQUE student_no stops a second account).
+        // We save the name as written in school records, not as the user typed it.
+        String sql = "INSERT INTO users (student_no, password_hash, first_name, last_name, phone, role) " +
+                "VALUES (?, ?, ?, ?, ?, ?)";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, studentNo);
+            ps.setString(2, hashPassword(password));
+            ps.setString(3, officialFirst);
+            ps.setString(4, officialLast);
+            ps.setString(5, phone);
+            ps.setString(6, role.name());
+            ps.executeUpdate();
+            return SignupResult.OK;
+        } catch (SQLException e) {
+            if (e.getMessage() != null && e.getMessage().contains("UNIQUE")) {
+                return SignupResult.ALREADY_REGISTERED;
+            }
+            System.err.println("Signup error: " + e.getMessage());
+            return SignupResult.ERROR;
+        }
+    }
+
+    // Returns the User on success; null if the password is wrong or the user is
+    // banned
+    public synchronized User login(String studentNo, String password) {
+        String sql = "SELECT * FROM users WHERE student_no = ? AND password_hash = ?";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, studentNo);
+            ps.setString(2, hashPassword(password));
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next())
+                    return null;
+                User u = mapUser(rs);
+                return u.banned() ? null : u;
+            }
+        } catch (SQLException e) {
+            System.err.println("Login error: " + e.getMessage());
+            return null;
+        }
+    }
+
+    public synchronized void setBanned(int userId, boolean banned) {
+        String sql = "UPDATE users SET is_banned = ? WHERE id = ?";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, banned ? 1 : 0);
+            ps.setInt(2, userId);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            System.err.println("Ban error: " + e.getMessage());
+        }
+    }
+
+    // Converts a ResultSet row into a User record
+    private User mapUser(ResultSet rs) throws SQLException {
+        return new User(
+                rs.getInt("id"),
+                rs.getString("student_no"),
+                rs.getString("first_name"),
+                rs.getString("last_name"),
+                rs.getString("phone"),
+                UserRole.valueOf(rs.getString("role")),
+                rs.getInt("is_banned") == 1);
+    }
+
+    // ======================= VEHICLE =======================
+
+    public synchronized boolean addVehicle(int driverId, String plate, String model, String color, int seatCount) {
+        String sql = "INSERT INTO vehicles (driver_id, plate, model, color, seat_count) VALUES (?, ?, ?, ?, ?)";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, driverId);
+            ps.setString(2, plate);
+            ps.setString(3, model);
+            ps.setString(4, color);
+            ps.setInt(5, seatCount);
+            ps.executeUpdate();
+            return true;
+        } catch (SQLException e) {
+            System.err.println("Add vehicle error: " + e.getMessage());
+            return false;
+        }
+    }
+
+    // ======================= REQUEST / RIDE =======================
+
+    // Passenger says "take me to campus"; returns the new request id (-1 = error)
+    public synchronized int createRideRequest(int passengerId, String originName,
+            double lat, double lon, String wantedTime) {
+        String sql = "INSERT INTO ride_requests (passenger_id, origin_name, origin_lat, origin_lon, wanted_time) " +
+                "VALUES (?, ?, ?, ?, ?)";
+        try (PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+            ps.setInt(1, passengerId);
+            ps.setString(2, originName);
+            ps.setDouble(3, lat);
+            ps.setDouble(4, lon);
+            ps.setString(5, wantedTime);
+            ps.executeUpdate();
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                return keys.next() ? keys.getInt(1) : -1;
+            }
+        } catch (SQLException e) {
+            System.err.println("Ride request error: " + e.getMessage());
+            return -1;
+        }
+    }
+
+    // Driver creates a trip; returns the new ride id (-1 = error)
+    public synchronized int createRide(int driverId, String originName, double lat, double lon,
+            String departureTime, int seats, double totalCost) {
+        String sql = "INSERT INTO rides (driver_id, origin_name, origin_lat, origin_lon, departure_time, " +
+                "available_seats, total_cost) VALUES (?, ?, ?, ?, ?, ?, ?)";
+        try (PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+            ps.setInt(1, driverId);
+            ps.setString(2, originName);
+            ps.setDouble(3, lat);
+            ps.setDouble(4, lon);
+            ps.setString(5, departureTime);
+            ps.setInt(6, seats);
+            ps.setDouble(7, totalCost);
+            ps.executeUpdate();
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                return keys.next() ? keys.getInt(1) : -1;
+            }
+        } catch (SQLException e) {
+            System.err.println("Create ride error: " + e.getMessage());
+            return -1;
+        }
+    }
+
+    // Driver invites a nearby passenger
+    public synchronized boolean invitePassenger(int rideId, int passengerId, Integer requestId) {
+        String sql = "INSERT INTO reservations (ride_id, passenger_id, request_id) VALUES (?, ?, ?)";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, rideId);
+            ps.setInt(2, passengerId);
+            if (requestId == null)
+                ps.setNull(3, java.sql.Types.INTEGER);
+            else
+                ps.setInt(3, requestId);
+            ps.executeUpdate();
+            return true;
+        } catch (SQLException e) {
+            System.err.println("Invite error: " + e.getMessage());
+            return false;
+        }
+    }
+
+    // ===== SEAT LOCKING =====
+    // Passenger accepts the invitation. Either everything happens or nothing
+    // (transaction).
+    // Returns false if there is no seat left.
+    public synchronized boolean acceptInvitation(int reservationId) {
+        try {
+            conn.setAutoCommit(false);
+
+            int rideId, requestId;
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT ride_id, request_id FROM reservations WHERE id = ? AND status = 'INVITED'")) {
+                ps.setInt(1, reservationId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        conn.rollback();
+                        return false;
+                    }
+                    rideId = rs.getInt("ride_id");
+                    requestId = rs.getInt("request_id"); // returns 0 if NULL
+                }
+            }
+
+            // Take a seat: the "available_seats > 0" condition keeps it from going negative
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE rides SET available_seats = available_seats - 1 " +
+                            "WHERE id = ? AND available_seats > 0 AND status = 'PLANNED'")) {
+                ps.setInt(1, rideId);
+                if (ps.executeUpdate() == 0) { // no seat left
+                    conn.rollback();
+                    return false;
+                }
+            }
+
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE reservations SET status = 'ACCEPTED' WHERE id = ?")) {
+                ps.setInt(1, reservationId);
+                ps.executeUpdate();
+            }
+
+            if (requestId != 0) {
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "UPDATE ride_requests SET status = 'MATCHED' WHERE id = ?")) {
+                    ps.setInt(1, requestId);
+                    ps.executeUpdate();
+                }
+            }
+
+            conn.commit();
+            return true;
+        } catch (SQLException e) {
+            try {
+                conn.rollback();
+            } catch (SQLException ignored) {
+            }
+            System.err.println("Accept error: " + e.getMessage());
+            return false;
+        } finally {
+            try {
+                conn.setAutoCommit(true);
+            } catch (SQLException ignored) {
+            }
+        }
+    }
+
+    // ======================= COMPLAINT =======================
+
+    public synchronized boolean createComplaint(int reporterId, int reportedId, Integer rideId, String reason) {
+        String sql = "INSERT INTO complaints (reporter_id, reported_id, ride_id, reason) VALUES (?, ?, ?, ?)";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, reporterId);
+            ps.setInt(2, reportedId);
+            if (rideId == null)
+                ps.setNull(3, java.sql.Types.INTEGER);
+            else
+                ps.setInt(3, rideId);
+            ps.setString(4, reason);
+            ps.executeUpdate();
+            return true;
+        } catch (SQLException e) {
+            System.err.println("Complaint error: " + e.getMessage());
+            return false;
+        }
+    }
+
+    // ======================= LOCATION (unchanged) =======================
 
     public synchronized void saveDriverLocation(String driverId, DriverLocation location) {
         String sql = "INSERT OR REPLACE INTO driver_locations " +
@@ -47,7 +417,20 @@ public class DatabaseManager {
             ps.setDouble(3, location.getLongitude());
             ps.executeUpdate();
         } catch (SQLException e) {
-            System.err.println("Konum kaydetme hatası: " + e.getMessage());
+            System.err.println("Save location error: " + e.getMessage());
+        }
+    }
+
+    // ======================= HELPERS =======================
+
+    // We don't store the plain password, only its SHA-256 hash
+    private static String hashPassword(String password) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] hash = md.digest(password.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         }
     }
 }

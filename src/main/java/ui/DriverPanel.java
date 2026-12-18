@@ -5,11 +5,7 @@ import model.UserSession;
 import service.LaptopLocationService;
 
 import java.awt.BorderLayout;
-import java.awt.Color;
 import java.awt.FlowLayout;
-import java.awt.GridLayout;
-import java.awt.event.ActionEvent;
-import java.awt.event.ActionListener;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.net.Socket;
@@ -18,171 +14,83 @@ import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
-import javax.swing.JTextField;
 
-public class DriverPanel extends JPanel implements ActionListener {
+public class DriverPanel extends JPanel {
 
-    private final JTextField hostField;
-    private final JTextField portField;
-    private final JLabel accountLabel;
-    private final JButton connectButton;
-    private final JButton locationButton;
-    private final JLabel statusLabel;
-    private final JLabel coordLabel;
+    private final JLabel coordLabel = new JLabel("Location: -");
+    private final JButton toggleButton = new JButton("Share Location");
 
-    private final LaptopLocationService locationService;
+    private final LaptopLocationService locationService = new LaptopLocationService();
     private UserSession currentSession;
     private Socket socket;
     private PrintWriter out;
-    private volatile boolean connected;
-    private volatile boolean sendingLocation;
+    private volatile boolean connected = false;
+    private volatile boolean sharingLocation = false;
 
     public DriverPanel() {
-        this.locationService = new LaptopLocationService();
-        this.connected = false;
-        this.sendingLocation = false;
-
         setLayout(new BorderLayout());
 
-        JPanel topPanel = new JPanel(new GridLayout(4, 1));
+        JPanel topBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 14, 8));
 
-        JPanel connectionPanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        connectionPanel.add(new JLabel("Sunucu:"));
-        hostField = new JTextField("127.0.0.1", 18);
-        connectionPanel.add(hostField);
-        connectionPanel.add(new JLabel("Port:"));
-        portField = new JTextField("9090", 6);
-        connectionPanel.add(portField);
-        connectButton = new JButton("Bağlan");
-        connectButton.addActionListener(this);
-        connectionPanel.add(connectButton);
-        topPanel.add(connectionPanel);
+        toggleButton.setEnabled(false); // enabled once connected to server
+        toggleButton.addActionListener(e -> {
+            if (sharingLocation)
+                stopSharing();
+            else
+                startSharing();
+        });
 
-        JPanel infoPanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        accountLabel = new JLabel("Sürücü Hesabı: -");
-        infoPanel.add(accountLabel);
-        statusLabel = new JLabel("Durum: Bağlı Değil");
-        statusLabel.setForeground(Color.RED);
-        infoPanel.add(statusLabel);
-        topPanel.add(infoPanel);
+        topBar.add(toggleButton);
+        topBar.add(coordLabel);
 
-        JPanel actionPanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        locationButton = new JButton("Konum Gönder");
-        locationButton.addActionListener(this);
-        actionPanel.add(locationButton);
-        topPanel.add(actionPanel);
-
-        JPanel coordPanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        coordLabel = new JLabel("Son Konum: -");
-        coordPanel.add(coordLabel);
-        topPanel.add(coordPanel);
-
-        add(topPanel, BorderLayout.NORTH);
+        add(topBar, BorderLayout.NORTH);
     }
 
     public void bindSession(UserSession session) {
         this.currentSession = session;
-        accountLabel.setText("Sürücü Hesabı: " + session.getAccountId());
-    }
-
-    @Override
-    public void actionPerformed(ActionEvent e) {
-        if (e.getSource() == connectButton) {
-            if (connected) {
-                disconnectFromServer();
-            } else {
-                connectToServer();
-            }
-        } else if (e.getSource() == locationButton) {
-            if (sendingLocation) {
-                stopLocationLoop();
-            } else {
-                startLocationLoop();
-            }
-        }
+        connectToServer();
     }
 
     private void connectToServer() {
-        String host = hostField.getText().trim();
-        String portText = portField.getText().trim();
-
-        if (currentSession == null || host.isEmpty() || portText.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Sunucu bilgisi veya oturum eksik.");
+        if (currentSession == null)
             return;
-        }
 
-        int port;
-        try {
-            port = Integer.parseInt(portText);
-        } catch (NumberFormatException ex) {
-            JOptionPane.showMessageDialog(this, "Geçerli bir port girin.");
-            return;
-        }
-
-        connectButton.setEnabled(false);
-
-        Thread thread = new Thread(() -> {
+        Thread connThread = new Thread(() -> {
             try {
-                socket = new Socket(host, port);
+                socket = new Socket(currentSession.getHost(), currentSession.getPort());
                 out = new PrintWriter(
-                        new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8),
-                        true
-                );
+                        new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true);
+
                 out.println("REGISTER_DRIVER|" + currentSession.getAccountId());
-                updateConnectionState(true);
-                System.out.println("Bağlandı.");
+                if (currentSession.getToken() != null) {
+                    out.println("AUTH|" + currentSession.getToken());
+                }
+                connected = true;
+                toggleButton.setEnabled(true);
             } catch (Exception ex) {
-                connectButton.setEnabled(true);
-                System.out.println("Bağlantı hatası: " + ex.getMessage());
+                JOptionPane.showMessageDialog(
+                        DriverPanel.this, "Connection error: " + ex.getMessage());
             }
         });
-        thread.setDaemon(true);
-        thread.start();
+        connThread.setDaemon(true);
+        connThread.start();
     }
 
-    private void disconnectFromServer() {
-        stopLocationLoop();
-        try {
-            if (socket != null && !socket.isClosed()) {
-                socket.close();
-            }
-        } catch (Exception ignored) {
-        }
-        updateConnectionState(false);
-        System.out.println("Bağlantı kesildi.");
-    }
+    private void startSharing() {
+        if (!connected || out == null)
+            return;
 
-    private void updateConnectionState(boolean isConnected) {
-        connected = isConnected;
-        hostField.setEnabled(!isConnected);
-        portField.setEnabled(!isConnected);
-        connectButton.setEnabled(true);
+        sharingLocation = true;
+        toggleButton.setText("Stop Sharing");
 
-        if (isConnected) {
-            statusLabel.setText("Durum: Bağlı");
-            statusLabel.setForeground(Color.BLUE);
-            connectButton.setText("Bağlantıyı Kes");
-        } else {
-            statusLabel.setText("Durum: Bağlı Değil");
-            statusLabel.setForeground(Color.RED);
-            connectButton.setText("Bağlan");
-        }
-    }
-
-    private void startLocationLoop() {
-        sendingLocation = true;
-        locationButton.setText("Gönderimi Durdur");
-
-        Thread thread = new Thread(() -> {
-            while (sendingLocation) {
+        Thread locThread = new Thread(() -> {
+            while (connected && sharingLocation) {
                 DriverLocation loc = locationService.getClosestLocation();
-                if (loc != null) {
-                    String coords = String.format("%.6f, %.6f", loc.getLatitude(), loc.getLongitude());
-                    coordLabel.setText("Son Konum: " + coords);
 
-                    if (connected && out != null) {
-                        out.println(loc.toProtocolMessage(currentSession.getAccountId()));
-                    }
+                if (loc != null) {
+                    out.println(loc.toProtocolMessage(currentSession.getAccountId()));
+                    String text = String.format("Location: %.5f, %.5f", loc.getLatitude(), loc.getLongitude());
+                    coordLabel.setText(text);
                 }
 
                 try {
@@ -192,14 +100,13 @@ public class DriverPanel extends JPanel implements ActionListener {
                 }
             }
         });
-        thread.setDaemon(true);
-        thread.start();
+        locThread.setDaemon(true);
+        locThread.start();
     }
 
-    private void stopLocationLoop() {
-        if (sendingLocation) {
-            sendingLocation = false;
-            locationButton.setText("Konum Gönder");
-        }
+    private void stopSharing() {
+        sharingLocation = false;
+        toggleButton.setText("Share Location");
+        coordLabel.setText("Location: -");
     }
 }

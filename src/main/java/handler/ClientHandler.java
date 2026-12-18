@@ -1,0 +1,211 @@
+package handler;
+
+import model.DriverLocation;
+import model.PasswordPolicy;
+import model.User;
+import model.UserRole;
+import server.TransportServer;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.io.PrintWriter;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+
+import db.DatabaseManager.SignupResult;
+
+public class ClientHandler implements Runnable {
+
+    private final Socket clientSocket;
+    private final TransportServer server;
+    private User user; // set after a successful AUTH; null = not logged in on this connection
+    private String driverId;
+    private String passengerId;
+    private PrintWriter out;
+
+    public ClientHandler(Socket clientSocket, TransportServer server) {
+        this.clientSocket = clientSocket;
+        this.server = server;
+    }
+
+    @Override
+    public void run() {
+        try (BufferedReader in = new BufferedReader(
+                new InputStreamReader(clientSocket.getInputStream(), StandardCharsets.UTF_8))) {
+
+            // autoFlush = true, println sends immediately
+            out = new PrintWriter(
+                    new OutputStreamWriter(clientSocket.getOutputStream(), StandardCharsets.UTF_8), true);
+
+            String message;
+            while ((message = in.readLine()) != null) {
+                handleMessage(message);
+            }
+        } catch (Exception ex) {
+            System.out.println("Client connection lost: " + ex.getMessage());
+        } finally {
+            if (user != null) {
+                server.userOffline(user.id(), this);
+            }
+            if (driverId != null) {
+                System.out.println("Driver left: " + driverId);
+                server.removeDriver(driverId, this);
+            }
+            if (passengerId != null) {
+                System.out.println("Passenger left: " + passengerId);
+                server.removePassenger(this);
+            }
+            try {
+                if (!clientSocket.isClosed()) {
+                    clientSocket.close();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    // synchronized: prevents lines from mixing if two threads send at the same time
+    public synchronized boolean send(String msg) {
+        if (out == null)
+            return false;
+        out.println(msg);
+        return !out.checkError();
+    }
+
+    private void handleMessage(String message) {
+        String[] parts = message.split("\\|");
+        if (parts.length == 0) {
+            return;
+        }
+        if ("LOGIN".equals(parts[0])) {
+            handleLogin(message);
+
+        } else if ("SIGNUP".equals(parts[0])) {
+            handleSignup(message);
+
+        } else if ("AUTH".equals(parts[0])) {
+            handleAuth(parts);
+        }
+
+        else if ("REGISTER_DRIVER".equals(parts[0]) && parts.length >= 2) {
+            String id = parts[1].trim();
+            if (driverId != null || id.isEmpty()) {
+                send("ERROR|Already registered or empty id");
+                return;
+            }
+            if (!server.registerDriver(id, this)) {
+                System.out.println("Rejected, id already connected: " + id);
+                send("ERROR|This driver id is already connected: " + id);
+                return;
+            }
+            driverId = id;
+            send("REGISTER_OK|" + id);
+            System.out.println("Driver connected: " + driverId);
+
+        } else if ("REGISTER_PASSENGER".equals(parts[0]) && parts.length >= 2) {
+            passengerId = parts[1].trim();
+            System.out.println("Passenger connected: " + passengerId);
+            server.addPassenger(this);
+
+        } else if ("DRIVER_LOC".equals(parts[0]) && parts.length >= 4) {
+            String id = parts[1].trim();
+            if (!id.equals(driverId)) {
+                System.out.println("Rejected, unregistered driver id: " + id);
+                return;
+            }
+            try {
+                double lat = Double.parseDouble(parts[2].trim());
+                double lon = Double.parseDouble(parts[3].trim());
+                server.updateDriverLocation(id, new DriverLocation(lat, lon));
+            } catch (NumberFormatException ex) {
+                System.out.println("Invalid location: " + message);
+            }
+        }
+    }
+
+    // LOGIN|studentNo|password
+    private void handleLogin(String message) {
+        String[] p = message.split("\\|", -1); // -1: keep empty fields
+        if (p.length != 3) {
+            send("LOGIN_FAIL|Invalid request");
+            return;
+        }
+        User user = server.login(p[1].trim(), p[2]);
+        if (user == null) {
+            send("LOGIN_FAIL|Wrong student number or password, or account is banned");
+            return;
+        }
+        // LOGIN_OK|id|studentNo|fullName|role|token
+        String token = server.createSession(user);
+        send("LOGIN_OK|" + user.id() + "|" + user.studentNo() + "|" + user.fullName() + "|" + user.role() + "|"
+                + token);
+        System.out.println("Login: " + user.fullName() + " (" + user.role() + ")");
+    }
+
+    // SIGNUP|studentNo|password|firstName|lastName|phone|role
+    private void handleSignup(String message) {
+        String[] p = message.split("\\|", -1);
+        if (p.length != 7) {
+            send("SIGNUP_FAIL|Invalid request");
+            return;
+        }
+        String studentNo = p[1].trim();
+        String password = p[2];
+        String firstName = p[3].trim();
+        String lastName = p[4].trim();
+        String phone = p[5].trim();
+        String roleText = p[6].trim();
+
+        if (studentNo.isEmpty() || firstName.isEmpty() || lastName.isEmpty()) {
+            send("SIGNUP_FAIL|Student number, first name and last name are required");
+            return;
+        }
+        // The server checks the password again: never trust the client
+        String passwordProblem = PasswordPolicy.check(password);
+        if (passwordProblem != null) {
+            send("SIGNUP_FAIL|" + passwordProblem);
+            return;
+        }
+        // Phone is optional, but if given it must look like a phone number
+        if (!phone.isEmpty() && !phone.matches("[0-9+ ]{10,15}")) {
+            send("SIGNUP_FAIL|Phone number is not valid");
+            return;
+        }
+        // Only DRIVER or PASSENGER can sign up; nobody can make themselves ADMIN
+        if (!roleText.equals("DRIVER") && !roleText.equals("PASSENGER")) {
+            send("SIGNUP_FAIL|Invalid role");
+            return;
+        }
+
+        SignupResult result = server.register(studentNo, password, firstName, lastName,
+                phone.isEmpty() ? null : phone, UserRole.valueOf(roleText));
+
+        switch (result) {
+            case OK -> {
+                send("SIGNUP_OK|" + studentNo);
+                System.out.println("New user: " + firstName + " " + lastName + " (" + roleText + ")");
+            }
+            case NOT_IN_SCHOOL -> send("SIGNUP_FAIL|Student number not found in school records");
+            case NAME_MISMATCH -> send("SIGNUP_FAIL|Name does not match school records");
+            case ALREADY_REGISTERED -> send("SIGNUP_FAIL|This student already has an account");
+            default -> send("SIGNUP_FAIL|Server error, try again");
+        }
+    }
+
+    // AUTH|token (sent by the panels right after they connect)
+    private void handleAuth(String[] parts) {
+        if (parts.length != 2) {
+            send("AUTH_FAIL|Invalid request");
+            return;
+        }
+        User u = server.authenticate(parts[1].trim(), this);
+        if (u == null) {
+            send("AUTH_FAIL|Invalid or expired session");
+            return;
+        }
+        user = u;
+        send("AUTH_OK|" + u.id() + "|" + u.role());
+        System.out.println("Authenticated: " + u.fullName());
+    }
+}

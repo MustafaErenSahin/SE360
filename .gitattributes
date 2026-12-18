@@ -1,0 +1,7 @@
+* text=auto
+*.java text
+*.xml text
+*.md text
+*.db binary
+*.png binary
+*.jar binary

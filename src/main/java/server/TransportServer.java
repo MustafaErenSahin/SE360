@@ -1,22 +1,53 @@
 package server;
 
 import db.DatabaseManager;
+import db.DatabaseManager.SignupResult;
+import handler.ClientHandler;
 import model.DriverLocation;
+import model.User;
+import model.UserRole;
+import java.util.UUID;
 
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 public class TransportServer {
 
     private static final int PORT = 9090;
     private final DatabaseManager db;
+    private final Set<ClientHandler> passengers = ConcurrentHashMap.newKeySet();
+    private final Map<String, ClientHandler> drivers = new ConcurrentHashMap<>();
+    private final Map<String, DriverLocation> lastLocations = new ConcurrentHashMap<>();
+
+    // true when a location changed since the last broadcast
+    private volatile boolean locationsChanged = false;
+    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
 
     public TransportServer() {
         this.db = new DatabaseManager();
     }
 
     public void start() {
-        System.out.println("Sunucu " + PORT + " portunda başlatıldı...");
+        System.out.println("Server started on port " + PORT + "...");
+
+        // Broadcast at most once per second instead of on every location message
+        scheduler.scheduleAtFixedRate(() -> {
+            try {
+                if (locationsChanged) {
+                    locationsChanged = false;
+                    broadcastLocations();
+                }
+            } catch (Exception ex) {
+                // Without this catch, one error would silently stop the scheduler forever
+                System.err.println("Broadcast error: " + ex.getMessage());
+            }
+        }, 1, 1, TimeUnit.SECONDS); // wait 1 second before first broadcast, then work every 1 second
 
         try (ServerSocket serverSocket = new ServerSocket(PORT)) {
             while (true) {
@@ -26,12 +57,101 @@ public class TransportServer {
                 thread.start();
             }
         } catch (Exception ex) {
-            System.err.println("Sunucu hatası: " + ex.getMessage());
+            System.err.println("Server error: " + ex.getMessage());
         }
+    }
+
+    // Returns false if this driver id is already connected (atomic check-and-put)
+    public boolean registerDriver(String driverId, ClientHandler handler) {
+        return drivers.putIfAbsent(driverId, handler) == null;
     }
 
     public void updateDriverLocation(String driverId, DriverLocation location) {
         db.saveDriverLocation(driverId, location);
+        lastLocations.put(driverId, location); // store the latest location
+        locationsChanged = true; // the scheduler will broadcast it
+    }
+
+    public void addPassenger(ClientHandler handler) {
+        passengers.add(handler);
+        handler.send(buildLocationsMessage()); // send current map right away
+    }
+
+    public void removePassenger(ClientHandler handler) {
+        passengers.remove(handler);
+    }
+
+    // Removes the driver only if this id really belongs to this connection
+    public void removeDriver(String driverId, ClientHandler handler) {
+        if (drivers.remove(driverId, handler)) {
+            lastLocations.remove(driverId);
+            locationsChanged = true;
+        }
+    }
+
+    private String buildLocationsMessage() {
+        // Format: LOCATIONS|id,lat,lon;id,lat,lon
+        StringBuilder sb = new StringBuilder("LOCATIONS|");
+        for (Map.Entry<String, DriverLocation> e : lastLocations.entrySet()) {
+            DriverLocation loc = e.getValue();
+            sb.append(e.getKey()).append(',')
+                    .append(loc.getLatitude()).append(',')
+                    .append(loc.getLongitude()).append(';');
+        }
+        return sb.toString();
+    }
+
+    private void broadcastLocations() {
+        String msg = buildLocationsMessage();
+        for (ClientHandler p : passengers) {
+            if (!p.send(msg)) {
+                passengers.remove(p); // drop passengers whose connection is broken
+            }
+        }
+    }
+
+    // --------------------AUTH----------------------
+    public SignupResult register(String studentNo, String password, String firstName,
+            String lastName, String phone, UserRole role) {
+        return db.registerUser(studentNo, password, firstName, lastName, phone, role);
+    }
+
+    public User login(String studentNo, String password) {
+        return db.login(studentNo, password);
+    }
+
+    // token -> logged-in user (like a wristband given at login)
+    private final Map<String, User> sessions = new ConcurrentHashMap<>();
+    // userId -> that user's live connection (used later to push invitations)
+    private final Map<Integer, ClientHandler> onlineUsers = new ConcurrentHashMap<>();
+
+    // Creates a random, unguessable token for a logged-in user
+    public String createSession(User user) {
+        String token = UUID.randomUUID().toString();
+        sessions.put(token, user);
+        return token;
+    }
+
+    // Checks the token; if valid, remembers this connection as the user's live
+    // connection
+    public User authenticate(String token, ClientHandler handler) {
+        User user = sessions.get(token);
+        if (user != null) {
+            onlineUsers.put(user.id(), handler);
+        }
+        return user;
+    }
+
+    // Called when the connection closes
+    public void userOffline(int userId, ClientHandler handler) {
+        onlineUsers.remove(userId, handler); // remove only if it is still this connection
+    }
+
+    // Sends a message to a user if online; returns false if offline (used in step
+    // 2)
+    public boolean sendToUser(int userId, String msg) {
+        ClientHandler h = onlineUsers.get(userId);
+        return h != null && h.send(msg);
     }
 
     public static void main(String[] args) {

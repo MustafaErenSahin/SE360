@@ -32,7 +32,7 @@ public class AdminPanel extends JPanel {
     private final DefaultTableModel usersModel; // the data behind the table
     private final JTable usersTable;
     private volatile PrintWriter out; // set when connected, null when not
-
+    private final DefaultTableModel statsModel;
 
     public AdminPanel() {
         setLayout(new BorderLayout());
@@ -82,12 +82,30 @@ public class AdminPanel extends JPanel {
         userButtons.add(unbanButton);
         usersPanel.add(userButtons, BorderLayout.SOUTH);
 
+        // Statistics tab: two columns, filled from the STATS message
+        statsModel = new DefaultTableModel(new String[] { "Statistic", "Value" }, 0) {
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return false;
+            }
+        };
+        JButton refreshStatsButton = new JButton("Refresh");
+        refreshStatsButton.addActionListener(e -> sendToServer("ADMIN_STATS"));
+
+        JPanel statsPanel = new JPanel(new BorderLayout());
+        statsPanel.add(new JScrollPane(new JTable(statsModel)), BorderLayout.CENTER);
+        statsPanel.add(refreshStatsButton, BorderLayout.SOUTH);
+
         JTabbedPane tabs = new JTabbedPane();
         tabs.addTab("Live Map", mapViewer);
         tabs.addTab("Users", usersPanel);
         tabs.addTab("Complaints", new JLabel("Complaints will be here"));
-        tabs.addTab("Statistics", new JLabel("Statistics will be here"));
+        tabs.addTab("Statistics", statsPanel);
         add(tabs, BorderLayout.CENTER);
+
+        // Ask for fresh statistics every 5 seconds
+        Timer statsTimer = new Timer(5000, e -> sendToServer("ADMIN_STATS"));
+        statsTimer.start();
     }
     public void bindSession(UserSession session) {
         this.currentSession = session;
@@ -104,6 +122,7 @@ public class AdminPanel extends JPanel {
                 out.println("AUTH|" + currentSession.getToken()); // 1) who am I
                 out.println("ADMIN_WATCH");// 2) send me the map
                 out.println("ADMIN_USERS"); // 3) load the user table once at start
+                out.println("ADMIN_STATS"); // 4) load statistics once at start
                 String line;
                 while ((line = in.readLine()) != null) {
                     handleServerMessage(line);
@@ -136,6 +155,11 @@ public class AdminPanel extends JPanel {
     }
     // Format: LOCATIONS|id,lat,lon;id,lat,lon;
     private void handleServerMessage(String line) {
+
+        if (line.startsWith("STATS|")) {
+            showStats(line.substring("STATS|".length()));
+            return;
+        }
         if (line.startsWith("BAN_OK|")) {
             sendToServer("ADMIN_USERS"); // reload the table to show the new state
             return;
@@ -188,6 +212,37 @@ public class AdminPanel extends JPanel {
                 usersModel.addRow(r);
             }
         });
+    }
+    // data format: name=value;name=value;
+    private void showStats(String data) {
+        List<String[]> rows = new ArrayList<>();
+        for (String entry : data.split(";")) {
+            String[] kv = entry.split("=", 2);
+            if (kv.length == 2) {
+                rows.add(new String[] { statLabel(kv[0]), kv[1] });
+            }
+        }
+        SwingUtilities.invokeLater(() -> {
+            statsModel.setRowCount(0);
+            for (String[] r : rows) {
+                statsModel.addRow(r);
+            }
+        });
+    }
+
+    // Turns a protocol key into a readable label for the table
+    private static String statLabel(String key) {
+        return switch (key) {
+            case "users" -> "Total users";
+            case "drivers" -> "Registered drivers";
+            case "passengers" -> "Registered passengers";
+            case "banned" -> "Banned users";
+            case "rides" -> "Total rides";
+            case "acceptedSeats" -> "Shared seats (accepted)";
+            case "onlineDrivers" -> "Drivers online now";
+            case "co2Kg" -> "CO2 saved (kg)";
+            default -> key; // unknown key: show it as it is
+        };
     }
     }
 

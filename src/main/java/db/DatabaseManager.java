@@ -17,6 +17,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 
 public class DatabaseManager {
 
@@ -242,6 +243,48 @@ public class DatabaseManager {
         }
         return users;
     }
+    // Runs a query like "SELECT COUNT(*) ..." and returns the single number
+    private int queryInt(String sql) {
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            return rs.next() ? rs.getInt(1) : 0;
+        } catch (SQLException e) {
+            System.err.println("Count error: " + e.getMessage());
+            return 0;
+        }
+    }
+    // Counts for the admin statistics tab (name -> number)
+    public synchronized Map<String, Integer> getStats() {
+        Map<String, Integer> s = new LinkedHashMap<>();
+        s.put("users", queryInt("SELECT COUNT(*) FROM users"));
+        s.put("drivers", queryInt("SELECT COUNT(*) FROM users WHERE role = 'DRIVER'"));
+        s.put("passengers", queryInt("SELECT COUNT(*) FROM users WHERE role = 'PASSENGER'"));
+        s.put("banned", queryInt("SELECT COUNT(*) FROM users WHERE is_banned = 1"));
+        s.put("rides", queryInt("SELECT COUNT(*) FROM rides"));
+        s.put("acceptedSeats", queryInt("SELECT COUNT(*) FROM reservations WHERE status = 'ACCEPTED'"));
+        return s;
+    }
+
+    // Average petrol car: about 0.12 kg CO2 per km
+    private static final double CO2_KG_PER_KM = 0.12;
+    private static final double CAMPUS_LAT = 38.3878;
+    private static final double CAMPUS_LON = 27.0434;
+
+    // Every ACCEPTED seat = one car trip that did not happen
+    public synchronized double getCo2SavedKg() {
+        String sql = "SELECT r.origin_lat, r.origin_lon FROM reservations res "
+                + "JOIN rides r ON r.id = res.ride_id WHERE res.status = 'ACCEPTED'";
+        double totalKm = 0;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            while (rs.next()) {
+                totalKm += distanceKm(rs.getDouble(1), rs.getDouble(2), CAMPUS_LAT, CAMPUS_LON);
+            }
+        } catch (SQLException e) {
+            System.err.println("CO2 error: " + e.getMessage());
+        }
+        return totalKm * CO2_KG_PER_KM;
+    }
 
     // Converts a ResultSet row into a User record
     private User mapUser(ResultSet rs) throws SQLException {
@@ -458,6 +501,18 @@ public class DatabaseManager {
             ps.executeUpdate();
         }
     }
+
+    // Straight-line distance between two GPS points in km (Haversine formula)
+    private static double distanceKm(double lat1, double lon1, double lat2, double lon2) {
+        final double EARTH_RADIUS_KM = 6371.0;
+        double dLat = Math.toRadians(lat2 - lat1);
+        double dLon = Math.toRadians(lon2 - lon1);
+        double a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+                + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2))
+                * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+        return EARTH_RADIUS_KM * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
     // We don't store the plain password, only its SHA-256 hash
     private static String hashPassword(String password) {
         try {

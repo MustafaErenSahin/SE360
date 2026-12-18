@@ -139,6 +139,13 @@ public class ClientHandler implements Runnable {
                 send("ERROR|Invalid user id");
             }
         }
+        else if ("ADMIN_STATS".equals(parts[0])) {
+            if (!isAdmin()) {
+                send("ERROR|Admins only");
+                return;
+            }
+            send(server.buildStatsMessage());
+        }
         else if ("REGISTER_DRIVER".equals(parts[0]) && parts.length >= 2) {
             String id = parts[1].trim();
             if (driverId != null || id.isEmpty()) {

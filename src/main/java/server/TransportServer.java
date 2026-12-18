@@ -137,6 +137,18 @@ public class TransportServer {
             sessions.values().removeIf(u -> u.id() == userId);
         }
     }
+
+    // STATS|users=12;drivers=5;...;onlineDrivers=3;co2Kg=4.2;
+    public String buildStatsMessage() {
+        StringBuilder sb = new StringBuilder("STATS|");
+        for (Map.Entry<String, Integer> e : db.getStats().entrySet()) {
+            sb.append(e.getKey()).append('=').append(e.getValue()).append(';');
+        }
+        sb.append("onlineDrivers=").append(drivers.size()).append(';');
+        sb.append(String.format(Locale.US, "co2Kg=%.1f;", db.getCo2SavedKg()));
+        return sb.toString();
+    }
+
     // --------------------AUTH----------------------
     public SignupResult register(String studentNo, String password, String firstName,
             String lastName, String phone, UserRole role) {

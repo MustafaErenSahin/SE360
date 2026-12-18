@@ -31,8 +31,6 @@ public class PassengerPanel extends JPanel {
     // IEU Balcova campus (approximate coordinates)
     private static final GeoPosition IEU_CAMPUS = new GeoPosition(38.3878, 27.0434);
 
-    private final JButton connectButton;
-    private final JLabel accountLabel;
     private final JLabel statusLabel;
     private final JLabel countLabel;
     private final DefaultListModel<String> driverListModel;
@@ -45,26 +43,12 @@ public class PassengerPanel extends JPanel {
     private UserSession currentSession; // logged-in user session
     private Socket socket;
     private PrintWriter out; // for sending messages to server
-    private volatile boolean connected; // volatile because it can be accessed by multiple threads
 
     public PassengerPanel() {
         setLayout(new BorderLayout());
-        JPanel topPanel = new JPanel(new GridLayout(3, 1));
-
-        JPanel connectionPanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        connectButton = new JButton("Connect");
-        connectButton.addActionListener(e -> {
-            if (connected)
-                disconnectFromServer();
-            else
-                connectToServer();
-        });
-        connectionPanel.add(connectButton);
-        topPanel.add(connectionPanel);
+        JPanel topPanel = new JPanel(new GridLayout(2, 1));
 
         JPanel infoPanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        accountLabel = new JLabel("Passenger Account: -");
-        infoPanel.add(accountLabel);
         statusLabel = new JLabel("Status: Disconnected");
         statusLabel.setForeground(Color.RED);
         infoPanel.add(statusLabel);
@@ -118,7 +102,7 @@ public class PassengerPanel extends JPanel {
 
     public void bindSession(UserSession session) {
         this.currentSession = session;
-        accountLabel.setText("Passenger Account: " + session.getAccountId());
+        connectToServer();
     }
 
     private void connectToServer() {
@@ -126,7 +110,6 @@ public class PassengerPanel extends JPanel {
             JOptionPane.showMessageDialog(this, "Session is missing.");
             return;
         }
-        connectButton.setEnabled(false); // disable button to prevent multiple clicks
 
         Thread thread = new Thread(() -> {
             try {
@@ -158,14 +141,6 @@ public class PassengerPanel extends JPanel {
         });
         thread.setDaemon(true);
         thread.start();
-    }
-
-    private void disconnectFromServer() {
-        try {
-            if (socket != null && !socket.isClosed())
-                socket.close();
-        } catch (Exception ignored) {
-        }
     }
 
     // Format: LOCATIONS|id,lat,lon;id,lat,lon;
@@ -204,16 +179,12 @@ public class PassengerPanel extends JPanel {
     }
 
     private void updateConnectionState(boolean isConnected) {
-        connected = isConnected;
-        connectButton.setEnabled(true);
         if (isConnected) {
             statusLabel.setText("Status: Connected");
             statusLabel.setForeground(Color.BLUE);
-            connectButton.setText("Disconnect");
         } else {
             statusLabel.setText("Status: Disconnected");
             statusLabel.setForeground(Color.RED);
-            connectButton.setText("Connect");
         }
     }
 

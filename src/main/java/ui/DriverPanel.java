@@ -5,18 +5,22 @@ import model.UserSession;
 import service.LaptopLocationService;
 
 import java.awt.BorderLayout;
+import java.awt.Color;
 import java.awt.FlowLayout;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JLabel;
-import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 
 public class DriverPanel extends JPanel {
 
+    private final JLabel statusLabel = new JLabel("Status: Disconnected");
     private final JLabel coordLabel = new JLabel("Location: -");
     private final JButton toggleButton = new JButton("Share Location");
 
@@ -30,18 +34,23 @@ public class DriverPanel extends JPanel {
     public DriverPanel() {
         setLayout(new BorderLayout());
 
-        JPanel topBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 14, 8));
+        JPanel topBar = new JPanel(new BorderLayout());
+        topBar.setBorder(BorderFactory.createEmptyBorder(0, 14, 0, 0));
+
+        statusLabel.setForeground(Color.RED);
 
         toggleButton.setEnabled(false); // enabled once connected to server
         toggleButton.addActionListener(e -> {
-            if (sharingLocation)
-                stopSharing();
-            else
-                startSharing();
+            if (sharingLocation) stopSharing();
+            else startSharing();
         });
 
-        topBar.add(toggleButton);
-        topBar.add(coordLabel);
+        JPanel rightPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 14, 8));
+        rightPanel.add(coordLabel);
+        rightPanel.add(toggleButton);
+
+        topBar.add(statusLabel, BorderLayout.WEST);
+        topBar.add(rightPanel, BorderLayout.EAST);
 
         add(topBar, BorderLayout.NORTH);
     }
@@ -52,33 +61,50 @@ public class DriverPanel extends JPanel {
     }
 
     private void connectToServer() {
-        if (currentSession == null)
-            return;
+        if (currentSession == null) return;
 
         Thread connThread = new Thread(() -> {
             try {
                 socket = new Socket(currentSession.getHost(), currentSession.getPort());
                 out = new PrintWriter(
                         new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true);
+                BufferedReader in = new BufferedReader(
+                        new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
 
                 out.println("REGISTER_DRIVER|" + currentSession.getAccountId());
-                if (currentSession.getToken() != null) {
-                    out.println("AUTH|" + currentSession.getToken());
+                updateConnectionState(true);
+
+                while (in.readLine() != null) {
+                    // keep connection open and detect server disconnect
                 }
-                connected = true;
-                toggleButton.setEnabled(true);
-            } catch (Exception ex) {
-                JOptionPane.showMessageDialog(
-                        DriverPanel.this, "Connection error: " + ex.getMessage());
+            }
+            catch (Exception ignored) {
+            }
+            finally {
+                stopSharing();
+                updateConnectionState(false);
             }
         });
         connThread.setDaemon(true);
         connThread.start();
     }
 
+    private void updateConnectionState(boolean isConnected) {
+        connected = isConnected;
+        toggleButton.setEnabled(isConnected);
+
+        if (isConnected) {
+            statusLabel.setText("Status: Connected");
+            statusLabel.setForeground(Color.BLUE);
+        }
+        else {
+            statusLabel.setText("Status: Disconnected");
+            statusLabel.setForeground(Color.RED);
+        }
+    }
+
     private void startSharing() {
-        if (!connected || out == null)
-            return;
+        if (!connected || out == null) return;
 
         sharingLocation = true;
         toggleButton.setText("Stop Sharing");
@@ -86,7 +112,6 @@ public class DriverPanel extends JPanel {
         Thread locThread = new Thread(() -> {
             while (connected && sharingLocation) {
                 DriverLocation loc = locationService.getClosestLocation();
-
                 if (loc != null) {
                     out.println(loc.toProtocolMessage(currentSession.getAccountId()));
                     String text = String.format("Location: %.5f, %.5f", loc.getLatitude(), loc.getLongitude());
@@ -95,7 +120,8 @@ public class DriverPanel extends JPanel {
 
                 try {
                     Thread.sleep(5000);
-                } catch (InterruptedException ignored) {
+                }
+                catch (InterruptedException ignored) {
                     break;
                 }
             }

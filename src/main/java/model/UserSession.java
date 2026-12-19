@@ -17,11 +17,6 @@ public class UserSession {
         this.token = token;
     }
 
-    // Mustafa's constructor still works (no id, no token)
-    public UserSession(String accountId, UserRole role, String host, int port) {
-        this(accountId, role, host, port, -1, null);
-    }
-
     public String getAccountId() {
         return accountId;
     }

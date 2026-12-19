@@ -165,6 +165,11 @@ public class TransportServer {
     // userId -> that user's live connection (used later to push invitations)
     private final Map<Integer, ClientHandler> onlineUsers = new ConcurrentHashMap<>();
 
+    public int createRide(int driverId, String originName, double lat, double lon,
+                          String departureTime, int seats, double totalCost) {
+        return db.createRide(driverId, originName, lat, lon, departureTime, seats, totalCost);
+    }
+
     // Creates a random, unguessable token for a logged-in user
     public String createSession(User user) {
         String token = UUID.randomUUID().toString();

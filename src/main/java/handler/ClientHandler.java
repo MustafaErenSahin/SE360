@@ -88,13 +88,14 @@ public class ClientHandler implements Runnable {
         }
         if ("LOGIN".equals(parts[0])) {
             handleLogin(message);
-
         } else if ("SIGNUP".equals(parts[0])) {
             handleSignup(message);
-
         } else if ("AUTH".equals(parts[0])) {
             handleAuth(parts);
+        } else if ("CREATE_RIDE".equals(parts[0])) {
+            handleCreateRide(message);
         }
+
         else if ("ADMIN_WATCH".equals(parts[0])) {
             // Only a logged-in ADMIN may watch the live map
             if (!isAdmin()) {
@@ -146,6 +147,7 @@ public class ClientHandler implements Runnable {
             }
             send(server.buildStatsMessage());
         }
+
         else if ("REGISTER_DRIVER".equals(parts[0]) && parts.length >= 2) {
             String id = parts[1].trim();
             if (driverId != null || id.isEmpty()) {
@@ -265,5 +267,36 @@ public class ClientHandler implements Runnable {
         user = u;
         send("AUTH_OK|" + u.id() + "|" + u.role());
         System.out.println("Authenticated: " + u.fullName());
+    }
+
+    // CREATE_RIDE|originName|lat|lon|departureTime|seats|totalCost
+    private void handleCreateRide(String message) {
+        String[] p = message.split("\\|", -1);
+        if (user == null || user.role() != UserRole.DRIVER || p.length != 7
+                || p[1].trim().isEmpty() || p[4].trim().isEmpty()) {
+            send("RIDE_FAIL");
+            return;
+        }
+        try {
+            double lat = Double.parseDouble(p[2].trim());
+            double lon = Double.parseDouble(p[3].trim());
+            int seats = Integer.parseInt(p[5].trim());
+            double totalCost = Double.parseDouble(p[6].trim());
+
+            if (seats < 1 || totalCost < 0) {
+                send("RIDE_FAIL");
+                return;
+            }
+
+            int rideId = server.createRide(user.id(), p[1].trim(), lat, lon, p[4].trim(), seats, totalCost);
+            if (rideId == -1) {
+                send("RIDE_FAIL");
+                return;
+            }
+            send("RIDE_OK");
+            System.out.println("Ride created (#" + rideId + ") by " + user.fullName());
+        } catch (NumberFormatException ex) {
+            send("RIDE_FAIL");
+        }
     }
 }

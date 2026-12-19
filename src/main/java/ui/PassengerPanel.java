@@ -35,6 +35,9 @@ public class PassengerPanel extends JPanel {
     private final JLabel countLabel;
     private final DefaultListModel<String> driverListModel;
     private final JList<String> driverList;
+    private final DefaultListModel<String> rideListModel = new DefaultListModel<>();
+    private final JList<String> rideList = new JList<>(rideListModel);
+    private final JLabel resMsgLabel = new JLabel(" ");
 
     private final JXMapViewer mapViewer; // map component
     private final WaypointPainter<MapMarker> markerPainter; // marker painter for map
@@ -92,12 +95,39 @@ public class PassengerPanel extends JPanel {
         mapPanel.add(attribution, BorderLayout.SOUTH);
         add(mapPanel, BorderLayout.CENTER);
 
-        // List on the right
+        // Right side: drivers on top, open rides + buttons below
         driverListModel = new DefaultListModel<>();
         driverList = new JList<>(driverListModel);
-        JScrollPane listScroll = new JScrollPane(driverList);
-        listScroll.setPreferredSize(new Dimension(230, 0));
-        add(listScroll, BorderLayout.EAST);
+
+        JButton refreshBtn = new JButton("Refresh");
+        refreshBtn.addActionListener(e -> {
+            if (out != null) out.println("LIST_RIDES");
+        });
+
+        JButton reserveBtn = new JButton("Reserve");
+        reserveBtn.addActionListener(e -> {
+            String selected = rideList.getSelectedValue();
+            if (out == null || selected == null) return;
+            out.println("RESERVE|" + selected.split(" ")[0]);
+        });
+
+        JPanel rideBtns = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        rideBtns.add(refreshBtn);
+        rideBtns.add(reserveBtn);
+
+        JPanel rideBottom = new JPanel(new BorderLayout());
+        rideBottom.add(rideBtns, BorderLayout.NORTH);
+        rideBottom.add(resMsgLabel, BorderLayout.SOUTH);
+
+        JPanel ridesPanel = new JPanel(new BorderLayout());
+        ridesPanel.add(new JScrollPane(rideList), BorderLayout.CENTER);
+        ridesPanel.add(rideBottom, BorderLayout.SOUTH);
+
+        JPanel rightPanel = new JPanel(new GridLayout(2, 1));
+        rightPanel.setPreferredSize(new Dimension(260, 0));
+        rightPanel.add(new JScrollPane(driverList));
+        rightPanel.add(ridesPanel);
+        add(rightPanel, BorderLayout.EAST);
     }
 
     public void bindSession(UserSession session) {
@@ -122,6 +152,7 @@ public class PassengerPanel extends JPanel {
                 if (currentSession.getToken() != null) {
                     out.println("AUTH|" + currentSession.getToken());
                 }
+                out.println("LIST_RIDES");
                 SwingUtilities.invokeLater(() -> updateConnectionState(true));
 
                 String line;
@@ -145,6 +176,23 @@ public class PassengerPanel extends JPanel {
 
     // Format: LOCATIONS|id,lat,lon;id,lat,lon;
     private void handleServerMessage(String line) {
+        if ("RESERVE_OK".equals(line)) {
+            resMsgLabel.setText("Reserved");
+            out.println("LIST_RIDES");
+            return;
+        }
+        if ("RESERVE_FAIL".equals(line)) {
+            resMsgLabel.setText("Reserve failed");
+            out.println("LIST_RIDES");
+            return;
+        }
+        if (line.startsWith("RIDES|")) {
+            rideListModel.clear();
+            for (String entry : line.substring("RIDES|".length()).split(";")) {
+                if (!entry.isBlank()) rideListModel.addElement(entry);
+            }
+            return;
+        }
         if (!line.startsWith("LOCATIONS|"))
             return;
         String data = line.substring("LOCATIONS|".length());

@@ -363,6 +363,60 @@ public class DatabaseManager {
         }
     }
 
+    public synchronized List<String> getOpenRides() {
+        List<String> rides = new ArrayList<>();
+        String sql = "SELECT r.id, u.student_no, r.origin_name, r.departure_time, r.available_seats, r.total_cost " +
+                "FROM rides r JOIN users u ON u.id = r.driver_id " +
+                "WHERE r.status = 'PLANNED' AND r.available_seats > 0 ORDER BY r.id DESC";
+
+        try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery(sql)) {
+            while (rs.next()) {
+                rides.add(rs.getInt(1) + " - " + rs.getString(2) + " - "
+                        + rs.getString(3) + " - " + rs.getString(4) +
+                        " - " + rs.getInt(5) + " seats - " + rs.getDouble(6) + " TL");
+            }
+        }
+        catch (SQLException e) {
+            System.err.println("List rides error: " + e.getMessage());
+        }
+        return rides;
+    }
+
+    public synchronized boolean reserveRide(int rideId, int passengerId) {
+        try {
+            conn.setAutoCommit(false);
+
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE rides SET available_seats = available_seats - 1 " +
+                            "WHERE id = ? AND available_seats > 0 AND status = 'PLANNED'")) {
+                ps.setInt(1, rideId);
+                if (ps.executeUpdate() == 0) {
+                    conn.rollback();
+                    return false;
+                }
+            }
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO reservations (ride_id, passenger_id, status) VALUES (?, ?, 'ACCEPTED')")) {
+                ps.setInt(1, rideId);
+                ps.setInt(2, passengerId);
+                ps.executeUpdate();
+            }
+
+            conn.commit();
+            return true;
+        }
+        catch (SQLException e) {
+            try { conn.rollback(); }
+            catch (SQLException ignored) {}
+
+            return false;
+        }
+        finally {
+            try { conn.setAutoCommit(true); }
+            catch (SQLException ignored) {}
+        }
+    }
+
     // Driver invites a nearby passenger
     public synchronized boolean invitePassenger(int rideId, int passengerId, Integer requestId) {
         String sql = "INSERT INTO reservations (ride_id, passenger_id, request_id) VALUES (?, ?, ?)";

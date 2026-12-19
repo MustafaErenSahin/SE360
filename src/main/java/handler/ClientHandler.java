@@ -94,6 +94,10 @@ public class ClientHandler implements Runnable {
             handleAuth(parts);
         } else if ("CREATE_RIDE".equals(parts[0])) {
             handleCreateRide(message);
+        } else if ("LIST_RIDES".equals(parts[0])) {
+            send("RIDES|" + String.join(";", server.getOpenRides()));
+        } else if ("RESERVE".equals(parts[0])) {
+            handleReserve(parts);
         }
 
         else if ("ADMIN_WATCH".equals(parts[0])) {
@@ -297,6 +301,20 @@ public class ClientHandler implements Runnable {
             System.out.println("Ride created (#" + rideId + ") by " + user.fullName());
         } catch (NumberFormatException ex) {
             send("RIDE_FAIL");
+        }
+    }
+
+    // RESERVE|rideId
+    private void handleReserve(String[] parts) {
+        if (user == null || parts.length != 2) {
+            send("RESERVE_FAIL");
+            return;
+        }
+        try {
+            int rideId = Integer.parseInt(parts[1].trim());
+            send(server.reserveRide(rideId, user.id()) ? "RESERVE_OK" : "RESERVE_FAIL");
+        } catch (NumberFormatException ex) {
+            send("RESERVE_FAIL");
         }
     }
 }

@@ -6,6 +6,8 @@ import handler.ClientHandler;
 import model.DriverLocation;
 import model.User;
 import model.UserRole;
+
+import java.util.List;
 import java.util.UUID;
 
 import java.net.ServerSocket;
@@ -16,12 +18,14 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.Locale;
 
 public class TransportServer {
 
     private static final int PORT = 9090;
     private final DatabaseManager db;
     private final Set<ClientHandler> passengers = ConcurrentHashMap.newKeySet();
+    private final Set<ClientHandler> admins = ConcurrentHashMap.newKeySet();
     private final Map<String, ClientHandler> drivers = new ConcurrentHashMap<>();
     private final Map<String, DriverLocation> lastLocations = new ConcurrentHashMap<>();
 
@@ -80,6 +84,14 @@ public class TransportServer {
     public void removePassenger(ClientHandler handler) {
         passengers.remove(handler);
     }
+    public void addAdmin(ClientHandler handler) {
+        admins.add(handler);
+        handler.send(buildLocationsMessage()); // admin sees the map right away
+    }
+
+    public void removeAdmin(ClientHandler handler) {
+        admins.remove(handler);
+    }
 
     // Removes the driver only if this id really belongs to this connection
     public void removeDriver(String driverId, ClientHandler handler) {
@@ -108,6 +120,34 @@ public class TransportServer {
                 passengers.remove(p); // drop passengers whose connection is broken
             }
         }
+        for (ClientHandler a : admins) {
+            if (!a.send(msg)) {
+                admins.remove(a); // drop admins whose connection is broken
+            }
+        }
+    }
+    // --------------------ADMIN----------------------
+    public List<User> listUsers() {
+        return db.listUsers();
+    }
+
+    public void setUserBanned(int userId, boolean banned) {
+        db.setBanned(userId, banned);
+        if (banned) {
+            // Throw away the banned user's tokens so they cannot AUTH again
+            sessions.values().removeIf(u -> u.id() == userId);
+        }
+    }
+
+    // STATS|users=12;drivers=5;...;onlineDrivers=3;co2Kg=4.2;
+    public String buildStatsMessage() {
+        StringBuilder sb = new StringBuilder("STATS|");
+        for (Map.Entry<String, Integer> e : db.getStats().entrySet()) {
+            sb.append(e.getKey()).append('=').append(e.getValue()).append(';');
+        }
+        sb.append("onlineDrivers=").append(drivers.size()).append(';');
+        sb.append(String.format(Locale.US, "co2Kg=%.1f;", db.getCo2SavedKg()));
+        return sb.toString();
     }
 
     // --------------------AUTH----------------------

@@ -10,6 +10,7 @@ import java.util.UUID;
 
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -128,6 +129,14 @@ public class TransportServer {
     public int createRide(int driverId, String originName, double lat, double lon,
                           String departureTime, int seats, double totalCost) {
         return db.createRide(driverId, originName, lat, lon, departureTime, seats, totalCost);
+    }
+
+    public List<String> getOpenRides() {
+        return db.getOpenRides();
+    }
+
+    public boolean reserveRide(int rideId, int passengerId) {
+        return db.reserveRide(rideId, passengerId);
     }
 
     // Creates a random, unguessable token for a logged-in user

@@ -32,6 +32,7 @@ import java.util.Calendar;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import javax.swing.BorderFactory;
@@ -107,7 +108,10 @@ public class DriverPanel extends JPanel {
 
     // ---- "New ride" form ----
     private final JComboBox<String> districtBox = new JComboBox<>(DISTRICTS.keySet().toArray(new String[0]));
-    private final JComboBox<String> dayBox = new JComboBox<>(new String[] { "Today", "Tomorrow" });
+    // How many days ahead a ride can be posted (the server checks the same limit)
+    private static final int MAX_DAYS_AHEAD = 7;
+    private final DatePickerButton datePicker = new DatePickerButton(
+            LocalDate.now(), LocalDate.now(), LocalDate.now().plusDays(MAX_DAYS_AHEAD));
     private final JSpinner timeSpinner = new JSpinner(new SpinnerDateModel());
     private final JSpinner seatsSpinner = new JSpinner(new SpinnerNumberModel(3, 1, 4, 1));
     private final JSpinner costSpinner = new JSpinner(new SpinnerNumberModel(100, 0, 5000, 10));
@@ -226,8 +230,7 @@ public class DriverPanel extends JPanel {
         timeSpinner.setValue(start);
         // Late at night "one hour from now" is already tomorrow
         LocalDate startDay = start.toInstant().atZone(ZoneId.systemDefault()).toLocalDate();
-        if (startDay.isAfter(LocalDate.now()))
-            dayBox.setSelectedIndex(1);
+        datePicker.setDate(startDay);
 
         styleButton(postRideButton);
         postRideButton.setEnabled(false); // enabled once connected
@@ -242,7 +245,7 @@ public class DriverPanel extends JPanel {
         int row = 0;
         addRow(form, row++, "From", districtBox);
         addFull(form, row++, hint);
-        addRow(form, row++, "Day", dayBox);
+        addRow(form, row++, "Date", datePicker);
         addRow(form, row++, "Time", timeSpinner);
         addRow(form, row++, "Seats", seatsSpinner);
         addRow(form, row++, "Total cost (TL)", costSpinner);
@@ -337,8 +340,8 @@ public class DriverPanel extends JPanel {
         if (!connected || out == null)
             return;
 
-        // Day box + time spinner -> one LocalDateTime
-        LocalDate day = dayBox.getSelectedIndex() == 0 ? LocalDate.now() : LocalDate.now().plusDays(1);
+        // Date picker + time spinner -> one LocalDateTime
+        LocalDate day = datePicker.getDate();
         Date picked = (Date) timeSpinner.getValue();
         LocalTime time = picked.toInstant().atZone(ZoneId.systemDefault()).toLocalTime().withSecond(0).withNano(0);
         LocalDateTime departure = LocalDateTime.of(day, time);
@@ -456,7 +459,14 @@ public class DriverPanel extends JPanel {
         String when = f[2];
         try {
             LocalDateTime t = LocalDateTime.parse(f[2], TIME_FORMAT);
-            String day = t.toLocalDate().equals(LocalDate.now()) ? "Today" : "Tomorrow";
+            LocalDate d = t.toLocalDate();
+            String day;
+            if (d.equals(LocalDate.now()))
+                day = "Today";
+            else if (d.equals(LocalDate.now().plusDays(1)))
+                day = "Tomorrow";
+            else
+                day = d.format(DateTimeFormatter.ofPattern("dd MMM, EEE", Locale.ENGLISH)); // "24 Dec, Thu"
             when = day + " " + t.toLocalTime();
         } catch (Exception ignored) {
         }

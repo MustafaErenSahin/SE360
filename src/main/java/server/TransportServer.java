@@ -204,6 +204,10 @@ public class TransportServer {
         return db.getRidesOfDriver(driverId);
     }
 
+    public List<String> getMySeats(int passengerId) {
+        return db.getMySeats(passengerId);
+    }
+
     // Creates a random, unguessable token for a logged-in user
     public String createSession(User user) {
         String token = UUID.randomUUID().toString();

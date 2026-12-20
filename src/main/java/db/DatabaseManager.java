@@ -608,6 +608,38 @@ public class DatabaseManager {
         }
     }
 
+    // The passenger's upcoming seats, each as
+    // "rideId,origin,time,lat,lon,driverName"
+    public synchronized List<String> getMySeats(int passengerId) {
+        List<String> seats = new ArrayList<>();
+        String sql = "SELECT r.id, r.origin_name, r.departure_time, r.origin_lat, r.origin_lon, "
+                + "u.first_name, u.last_name "
+                + "FROM reservations res "
+                + "JOIN rides r ON res.ride_id = r.id "
+                + "JOIN users u ON r.driver_id = u.id "
+                + "WHERE res.passenger_id = ? AND res.status = 'ACCEPTED' AND r.status = 'PLANNED' AND r.departure_time >"
+                + NOW_SQL + ""
+                + "ORDER BY r.departure_time";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, passengerId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    int id = rs.getInt("id");
+                    String origin = rs.getString("origin_name");
+                    String time = rs.getString("departure_time");
+                    double lat = rs.getDouble("origin_lat");
+                    double lon = rs.getDouble("origin_lon");
+                    String driverName = rs.getString("first_name") + " " + rs.getString("last_name");
+
+                    seats.add(id + "," + origin + "," + time + "," + lat + "," + lon + "," + driverName);
+                }
+            }
+        } catch (SQLException e) {
+            System.err.println("My seats error: " + e.getMessage());
+        }
+        return seats;
+    }
+
     // ======================= COMPLAINT =======================
 
     public synchronized boolean createComplaint(int reporterId, int reportedId, Integer rideId, String reason) {

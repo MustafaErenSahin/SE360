@@ -28,7 +28,7 @@ public class ClientHandler implements Runnable {
     private String passengerId;
     private boolean watchingAsAdmin; // true after a successful ADMIN_WATCH
     private PrintWriter out;
-
+    private static final int MAX_DAYS_AHEAD = 7;
     private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
     public ClientHandler(Socket clientSocket, TransportServer server) {
@@ -115,6 +115,12 @@ public class ClientHandler implements Runnable {
                 return;
             }
             send("MY_RIDES|" + String.join(";", server.getRidesOfDriver(user.id())));
+        } else if ("MY_SEATS".equals(parts[0])) {
+            if (user == null || user.role() != UserRole.PASSENGER) {
+                send("ERROR|Passengers only");
+                return;
+            }
+            send("MY_SEATS|" + String.join(";", server.getMySeats(user.id())));
         }
 
         else if ("ADMIN_WATCH".equals(parts[0])) {
@@ -324,7 +330,7 @@ public class ClientHandler implements Runnable {
             send("RIDE_FAIL|Departure time is in the past");
             return;
         }
-        if (departure.toLocalDate().isAfter(LocalDate.now().plusDays(1))) {
+        if (departure.toLocalDate().isAfter(LocalDate.now().plusDays(MAX_DAYS_AHEAD))) {
             send("RIDE_FAIL|You can post rides only for today or tomorrow");
             return;
         }
@@ -384,4 +390,5 @@ public class ClientHandler implements Runnable {
             case ERROR -> send("RESERVE_FAIL|Database error");
         }
     }
+
 }

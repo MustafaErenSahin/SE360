@@ -32,6 +32,7 @@ import java.util.Calendar;
 import java.util.Date;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -127,6 +128,7 @@ public class DriverPanel extends JPanel {
     private final DefaultListModel<String> myRidesModel = new DefaultListModel<>();
     private final JList<String> myRidesList = new JList<>(myRidesModel);
     private final List<String> myRidesData = new ArrayList<>(); // raw server lines, same order as the list
+    private final Map<Integer, ChatWindow> chats = new HashMap<>(); // one chat window per ride
     // Ask the server for fresh data every 30 s (so rides that already left get
     // marked "Done")
     private final Timer refreshTimer = new Timer(30_000, e -> {
@@ -274,10 +276,47 @@ public class DriverPanel extends JPanel {
         JButton reportBtn = new JButton("Report a passenger");
         reportBtn.addActionListener(e -> reportPassenger());
 
+        // Chat: open the chat window of the selected ride
+        JButton chatBtn = new JButton("Chat");
+        chatBtn.addActionListener(e -> {
+            int i = myRidesList.getSelectedIndex();
+            if (out == null || i < 0 || i >= myRidesData.size()) {
+                showRideMessage("Select a ride first", ERROR);
+                return;
+            }
+            String[] f = myRidesData.get(i).split(",", -1);
+            int rideId = Integer.parseInt(f[0]);
+            chatFor(rideId, f[1] + " " + f[2]).setVisible(true);
+        });
+
+        JPanel buttons = new JPanel(new java.awt.GridLayout(1, 2, 5, 0));
+        buttons.add(chatBtn);
+        buttons.add(reportBtn);
+
         JPanel panel = new JPanel(new BorderLayout());
         panel.add(scroll, BorderLayout.CENTER);
-        panel.add(reportBtn, BorderLayout.SOUTH);
+        panel.add(buttons, BorderLayout.SOUTH);
         return panel;
+    }
+
+    // "Konak 2026-12-21 10:30" for a ride in My rides, or "Ride 14" if not found
+    private String rideTitle(int rideId) {
+        for (String entry : myRidesData) {
+            String[] f = entry.split(",", -1);
+            if (f[0].equals(String.valueOf(rideId)))
+                return f[1] + " " + f[2];
+        }
+        return "Ride " + rideId;
+    }
+
+    // Returns the chat window of this ride, creates it the first time
+    private ChatWindow chatFor(int rideId, String title) {
+        ChatWindow w = chats.get(rideId);
+        if (w == null) {
+            w = new ChatWindow(rideId, title, out);
+            chats.put(rideId, w);
+        }
+        return w;
     }
 
     // Driver picks a ride, then one of its passengers, then writes a reason
@@ -503,6 +542,22 @@ public class DriverPanel extends JPanel {
                 Toolkit.getDefaultToolkit().beep();
                 showRideMessage("New passenger: " + (f.length > 1 ? f[1] : "?"), SUCCESS);
                 out.println("MY_RIDES"); // refresh seats and names
+            } else if (line.startsWith("CHAT|")) {
+                // CHAT|rideId|senderName|text (limit 4: the text may contain "|")
+                String[] p = line.split("\\|", 4);
+                if (p.length == 4) {
+                    int rideId = Integer.parseInt(p[1]);
+                    ChatWindow w = chatFor(rideId, rideTitle(rideId));
+                    w.addMessage(p[2], p[3]);
+                    if (!w.isActive()) { // the driver is looking somewhere else
+                        Toolkit.getDefaultToolkit().beep();
+                        showRideMessage("New message from " + p[2], SUCCESS);
+                    }
+                    w.setVisible(true); // pop up when a message arrives
+                    w.toFront();
+                }
+            } else if (line.startsWith("CHAT_FAIL")) {
+                showRideMessage("You are not on this ride", ERROR);
             }
         });
     }

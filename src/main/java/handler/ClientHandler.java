@@ -11,6 +11,10 @@ import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.net.Socket;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.nio.charset.StandardCharsets;
 
 import db.DatabaseManager.SignupResult;
@@ -24,6 +28,8 @@ public class ClientHandler implements Runnable {
     private String passengerId;
     private boolean watchingAsAdmin; // true after a successful ADMIN_WATCH
     private PrintWriter out;
+
+    private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
     public ClientHandler(Socket clientSocket, TransportServer server) {
         this.clientSocket = clientSocket;
@@ -77,10 +83,12 @@ public class ClientHandler implements Runnable {
         out.println(msg);
         return !out.checkError();
     }
+
     // True only if this connection has logged in (AUTH) as an ADMIN
     private boolean isAdmin() {
         return user != null && user.role() == UserRole.ADMIN;
     }
+
     private void handleMessage(String message) {
         String[] parts = message.split("\\|");
         if (parts.length == 0) {
@@ -95,9 +103,18 @@ public class ClientHandler implements Runnable {
         } else if ("CREATE_RIDE".equals(parts[0])) {
             handleCreateRide(message);
         } else if ("LIST_RIDES".equals(parts[0])) {
-            send("RIDES|" + String.join(";", server.getOpenRides()));
+            // -1 = not logged in, so nothing is marked [RESERVED]
+            int me = (user == null) ? -1 : user.id();
+            send("RIDES|" + String.join(";", server.getOpenRides(me)));
         } else if ("RESERVE".equals(parts[0])) {
             handleReserve(parts);
+        } else if ("MY_RIDES".equals(parts[0])) {
+            // MY_RIDES|id,origin,time,free,taken,cost,names;id,origin,...
+            if (user == null || user.role() != UserRole.DRIVER) {
+                send("ERROR|Drivers only");
+                return;
+            }
+            send("MY_RIDES|" + String.join(";", server.getRidesOfDriver(user.id())));
         }
 
         else if ("ADMIN_WATCH".equals(parts[0])) {
@@ -108,8 +125,7 @@ public class ClientHandler implements Runnable {
             }
             watchingAsAdmin = true;
             server.addAdmin(this);
-        }
-        else if ("ADMIN_USERS".equals(parts[0])) {
+        } else if ("ADMIN_USERS".equals(parts[0])) {
             if (!isAdmin()) {
                 send("ERROR|Admins only");
                 return;
@@ -124,8 +140,7 @@ public class ClientHandler implements Runnable {
                         .append(u.banned()).append(';');
             }
             send(sb.toString());
-        }
-        else if ("ADMIN_BAN".equals(parts[0]) && parts.length == 3) {
+        } else if ("ADMIN_BAN".equals(parts[0]) && parts.length == 3) {
             if (!isAdmin()) {
                 send("ERROR|Admins only");
                 return;
@@ -143,8 +158,7 @@ public class ClientHandler implements Runnable {
             } catch (NumberFormatException ex) {
                 send("ERROR|Invalid user id");
             }
-        }
-        else if ("ADMIN_STATS".equals(parts[0])) {
+        } else if ("ADMIN_STATS".equals(parts[0])) {
             if (!isAdmin()) {
                 send("ERROR|Admins only");
                 return;
@@ -184,6 +198,12 @@ public class ClientHandler implements Runnable {
                 server.updateDriverLocation(id, new DriverLocation(lat, lon));
             } catch (NumberFormatException ex) {
                 System.out.println("Invalid location: " + message);
+            }
+        } else if ("STOP_LOC".equals(parts[0])) {
+            // Driver pressed "Stop Sharing"
+            if (driverId != null) {
+                server.clearDriverLocation(driverId);
+                System.out.println("Driver stopped sharing: " + driverId);
             }
         }
     }
@@ -274,47 +294,94 @@ public class ClientHandler implements Runnable {
     }
 
     // CREATE_RIDE|originName|lat|lon|departureTime|seats|totalCost
+    // departureTime looks like "2026-12-20 08:30"
     private void handleCreateRide(String message) {
         String[] p = message.split("\\|", -1);
-        if (user == null || user.role() != UserRole.DRIVER || p.length != 7
-                || p[1].trim().isEmpty() || p[4].trim().isEmpty()) {
-            send("RIDE_FAIL");
+        if (user == null || user.role() != UserRole.DRIVER) {
+            send("RIDE_FAIL|Only drivers can post rides");
             return;
         }
+        if (p.length != 7 || p[1].trim().isEmpty()) {
+            send("RIDE_FAIL|Invalid request");
+            return;
+        }
+        String origin = p[1].trim();
+        // "," and ";" are separators in our messages, so they can't be in the name
+        if (origin.contains(",") || origin.contains(";")) {
+            send("RIDE_FAIL|Start name can't contain , or ;");
+            return;
+        }
+
+        // Date + time check: must be in the future, and only today or tomorrow
+        LocalDateTime departure;
+        try {
+            departure = LocalDateTime.parse(p[4].trim(), TIME_FORMAT);
+        } catch (DateTimeParseException ex) {
+            send("RIDE_FAIL|Time must look like 2026-12-20 08:30");
+            return;
+        }
+        if (!departure.isAfter(LocalDateTime.now())) {
+            send("RIDE_FAIL|Departure time is in the past");
+            return;
+        }
+        if (departure.toLocalDate().isAfter(LocalDate.now().plusDays(1))) {
+            send("RIDE_FAIL|You can post rides only for today or tomorrow");
+            return;
+        }
+        String time = departure.format(TIME_FORMAT); // same format every time
+        if (server.driverHasRideAt(user.id(), time)) {
+            send("RIDE_FAIL|You already have a ride at this time");
+            return;
+        }
+
         try {
             double lat = Double.parseDouble(p[2].trim());
             double lon = Double.parseDouble(p[3].trim());
             int seats = Integer.parseInt(p[5].trim());
             double totalCost = Double.parseDouble(p[6].trim());
 
-            if (seats < 1 || totalCost < 0) {
-                send("RIDE_FAIL");
+            if (seats < 1 || seats > 4 || totalCost < 0) {
+                send("RIDE_FAIL|Seats must be 1-4 and cost can't be negative");
                 return;
             }
 
-            int rideId = server.createRide(user.id(), p[1].trim(), lat, lon, p[4].trim(), seats, totalCost);
+            int rideId = server.createRide(user.id(), origin, lat, lon, time, seats, totalCost);
             if (rideId == -1) {
-                send("RIDE_FAIL");
+                send("RIDE_FAIL|Database error");
                 return;
             }
             send("RIDE_OK");
-            System.out.println("Ride created (#" + rideId + ") by " + user.fullName());
+            System.out.println("Ride created (#" + rideId + ") by " + user.fullName() + " at " + time);
         } catch (NumberFormatException ex) {
-            send("RIDE_FAIL");
+            send("RIDE_FAIL|Pick a start point on the map");
         }
     }
 
-    // RESERVE|rideId
+    // RESERVE|rideId (passengers only)
     private void handleReserve(String[] parts) {
-        if (user == null || parts.length != 2) {
-            send("RESERVE_FAIL");
+        if (user == null || user.role() != UserRole.PASSENGER) {
+            send("RESERVE_FAIL|Only passengers can reserve");
             return;
         }
+        if (parts.length != 2) {
+            send("RESERVE_FAIL|Invalid request");
+            return;
+        }
+        int rideId;
         try {
-            int rideId = Integer.parseInt(parts[1].trim());
-            send(server.reserveRide(rideId, user.id()) ? "RESERVE_OK" : "RESERVE_FAIL");
+            rideId = Integer.parseInt(parts[1].trim());
         } catch (NumberFormatException ex) {
-            send("RESERVE_FAIL");
+            send("RESERVE_FAIL|Invalid ride");
+            return;
+        }
+        switch (server.reserveRide(rideId, user)) {
+            case OK -> {
+                send("RESERVE_OK");
+                System.out.println(user.fullName() + " reserved a seat on ride #" + rideId);
+            }
+            case FULL -> send("RESERVE_FAIL|No free seat left");
+            case TIME_CLASH -> send("RESERVE_FAIL|You already have a seat within 1 hour of this ride");
+            case ERROR -> send("RESERVE_FAIL|Database error");
         }
     }
 }

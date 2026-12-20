@@ -1,6 +1,7 @@
 package server;
 
 import db.DatabaseManager;
+import db.DatabaseManager.ReserveResult;
 import db.DatabaseManager.SignupResult;
 import handler.ClientHandler;
 import model.DriverLocation;
@@ -12,7 +13,6 @@ import java.util.UUID;
 
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -85,6 +85,7 @@ public class TransportServer {
     public void removePassenger(ClientHandler handler) {
         passengers.remove(handler);
     }
+
     public void addAdmin(ClientHandler handler) {
         admins.add(handler);
         handler.send(buildLocationsMessage()); // admin sees the map right away
@@ -99,6 +100,12 @@ public class TransportServer {
         if (drivers.remove(driverId, handler)) {
             lastLocations.remove(driverId);
             locationsChanged = true;
+        }
+    }
+
+    public void clearDriverLocation(String driverId) {
+        if (lastLocations.remove(driverId) != null) {
+            locationsChanged = true; // the scheduler will broadcast the new list
         }
     }
 
@@ -127,6 +134,7 @@ public class TransportServer {
             }
         }
     }
+
     // --------------------ADMIN----------------------
     public List<User> listUsers() {
         return db.listUsers();
@@ -167,16 +175,33 @@ public class TransportServer {
     private final Map<Integer, ClientHandler> onlineUsers = new ConcurrentHashMap<>();
 
     public int createRide(int driverId, String originName, double lat, double lon,
-                          String departureTime, int seats, double totalCost) {
+            String departureTime, int seats, double totalCost) {
         return db.createRide(driverId, originName, lat, lon, departureTime, seats, totalCost);
     }
 
-    public List<String> getOpenRides() {
-        return db.getOpenRides();
+    public List<String> getOpenRides(int passengerId) {
+        return db.getOpenRides(passengerId);
     }
 
-    public boolean reserveRide(int rideId, int passengerId) {
-        return db.reserveRide(rideId, passengerId);
+    // Locks a seat; if it works, tells the driver right away (if online)
+    public ReserveResult reserveRide(int rideId, User passenger) {
+        ReserveResult result = db.reserveRide(rideId, passenger.id());
+        if (result != ReserveResult.OK) {
+            return result;
+        }
+        int driverId = db.getRideDriverId(rideId);
+        String phone = passenger.phone() == null || passenger.phone().isBlank() ? "-" : passenger.phone();
+        // NEW_PASSENGER|rideId,name,phone
+        sendToUser(driverId, "NEW_PASSENGER|" + rideId + "," + passenger.fullName() + "," + phone);
+        return ReserveResult.OK;
+    }
+
+    public boolean driverHasRideAt(int driverId, String departureTime) {
+        return db.driverHasRideAt(driverId, departureTime);
+    }
+
+    public List<String> getRidesOfDriver(int driverId) {
+        return db.getRidesOfDriver(driverId);
     }
 
     // Creates a random, unguessable token for a logged-in user

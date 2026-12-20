@@ -101,13 +101,21 @@ public class PassengerPanel extends JPanel {
 
         JButton refreshBtn = new JButton("Refresh");
         refreshBtn.addActionListener(e -> {
-            if (out != null) out.println("LIST_RIDES");
+            if (out != null)
+                out.println("LIST_RIDES");
         });
 
         JButton reserveBtn = new JButton("Reserve");
         reserveBtn.addActionListener(e -> {
             String selected = rideList.getSelectedValue();
-            if (out == null || selected == null) return;
+            if (out == null || selected == null) {
+                resMsgLabel.setText("Select a ride first");
+                return;
+            }
+            if (selected.contains("[RESERVED]")) {
+                resMsgLabel.setText("You already reserved this ride");
+                return;
+            }
             out.println("RESERVE|" + selected.split(" ")[0]);
         });
 
@@ -120,12 +128,16 @@ public class PassengerPanel extends JPanel {
         rideBottom.add(resMsgLabel, BorderLayout.SOUTH);
 
         JPanel ridesPanel = new JPanel(new BorderLayout());
-        ridesPanel.add(new JScrollPane(rideList), BorderLayout.CENTER);
+        JScrollPane rideScroll = new JScrollPane(rideList);
+        rideScroll.setBorder(BorderFactory.createTitledBorder("Rides to campus (select + Reserve)"));
+        ridesPanel.add(rideScroll, BorderLayout.CENTER);
         ridesPanel.add(rideBottom, BorderLayout.SOUTH);
 
         JPanel rightPanel = new JPanel(new GridLayout(2, 1));
         rightPanel.setPreferredSize(new Dimension(260, 0));
-        rightPanel.add(new JScrollPane(driverList));
+        JScrollPane driverScroll = new JScrollPane(driverList);
+        driverScroll.setBorder(BorderFactory.createTitledBorder("Drivers online now"));
+        rightPanel.add(driverScroll);
         rightPanel.add(ridesPanel);
         add(rightPanel, BorderLayout.EAST);
     }
@@ -181,15 +193,18 @@ public class PassengerPanel extends JPanel {
             out.println("LIST_RIDES");
             return;
         }
-        if ("RESERVE_FAIL".equals(line)) {
-            resMsgLabel.setText("Reserve failed");
+        if (line.startsWith("RESERVE_FAIL")) {
+            // RESERVE_FAIL|reason -> show the reason the server sent
+            String[] f = line.split("\\|", 2);
+            resMsgLabel.setText(f.length == 2 ? f[1] : "Reserve failed");
             out.println("LIST_RIDES");
             return;
         }
         if (line.startsWith("RIDES|")) {
             rideListModel.clear();
             for (String entry : line.substring("RIDES|".length()).split(";")) {
-                if (!entry.isBlank()) rideListModel.addElement(entry);
+                if (!entry.isBlank())
+                    rideListModel.addElement(entry);
             }
             return;
         }

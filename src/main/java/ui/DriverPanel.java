@@ -6,27 +6,55 @@ import service.LaptopLocationService;
 
 import java.awt.BorderLayout;
 import java.awt.Color;
+import java.awt.Cursor;
+import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.awt.Font;
+import java.awt.GridBagConstraints;
+import java.awt.GridBagLayout;
+import java.awt.Insets;
+import java.awt.Toolkit;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.awt.geom.Point2D;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.Calendar;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 import javax.swing.BorderFactory;
+import javax.swing.DefaultListModel;
 import javax.swing.JButton;
+import javax.swing.JComboBox;
+import javax.swing.JComponent;
 import javax.swing.JLabel;
+import javax.swing.JList;
 import javax.swing.JPanel;
-import javax.swing.JTextField;
+import javax.swing.JScrollPane;
+import javax.swing.JSpinner;
+import javax.swing.SpinnerDateModel;
+import javax.swing.SpinnerNumberModel;
+import javax.swing.SwingUtilities;
 import javax.swing.event.MouseInputListener;
+import javax.swing.plaf.basic.BasicButtonUI;
 
 import org.jxmapviewer.JXMapViewer;
 import org.jxmapviewer.OSMTileFactoryInfo;
 import org.jxmapviewer.input.PanMouseInputListener;
 import org.jxmapviewer.input.ZoomMouseWheelListenerCursor;
+import org.jxmapviewer.painter.CompoundPainter;
 import org.jxmapviewer.viewer.DefaultTileFactory;
 import org.jxmapviewer.viewer.DefaultWaypoint;
 import org.jxmapviewer.viewer.GeoPosition;
@@ -36,21 +64,61 @@ public class DriverPanel extends JPanel {
 
     private static final GeoPosition IEU_CAMPUS = new GeoPosition(38.3878, 27.0434);
 
+    // Same colors as LoginDialog
+    private static final Color PRIMARY = new Color(33, 37, 41);
+    private static final Color TEXT_MUTED = new Color(108, 117, 125);
+    private static final Color ERROR = new Color(200, 35, 51);
+    private static final Color SUCCESS = new Color(25, 135, 84);
+    private static final Color DISABLED = new Color(173, 181, 189);
+
+    // The server wants "2026-12-20 08:30"
+    private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+
+    // Start districts (the destination is always the campus). Name -> rough center
+    private static final Map<String, GeoPosition> DISTRICTS = new LinkedHashMap<>();
+    static {
+        DISTRICTS.put("Bornova", new GeoPosition(38.4622, 27.2167));
+        DISTRICTS.put("Karşıyaka", new GeoPosition(38.4594, 27.1150));
+        DISTRICTS.put("Bayraklı", new GeoPosition(38.4627, 27.1650));
+        DISTRICTS.put("Çiğli", new GeoPosition(38.4950, 27.0700));
+        DISTRICTS.put("Alsancak", new GeoPosition(38.4370, 27.1430));
+        DISTRICTS.put("Konak", new GeoPosition(38.4189, 27.1287));
+        DISTRICTS.put("Hatay", new GeoPosition(38.3960, 27.1040));
+        DISTRICTS.put("Göztepe", new GeoPosition(38.3983, 27.0850));
+        DISTRICTS.put("Güzelyalı", new GeoPosition(38.3953, 27.0700));
+        DISTRICTS.put("Üçkuyular", new GeoPosition(38.3955, 27.0565));
+        DISTRICTS.put("Narlıdere", new GeoPosition(38.3930, 26.9930));
+        DISTRICTS.put("Buca", new GeoPosition(38.3880, 27.1750));
+        DISTRICTS.put("Karabağlar", new GeoPosition(38.3730, 27.1300));
+        DISTRICTS.put("Gaziemir", new GeoPosition(38.3200, 27.1300));
+    }
+
+    // ---- Top bar ----
     private final JLabel statusLabel = new JLabel("Status: Disconnected");
     private final JLabel coordLabel = new JLabel("Location: -");
     private final JButton toggleButton = new JButton("Share Location");
 
+    // ---- Map ----
     private final JXMapViewer mapViewer = new JXMapViewer();
-    private final WaypointPainter<DefaultWaypoint> markerPainter = new WaypointPainter<>();
-    private GeoPosition selectedPos;
+    private final WaypointPainter<DefaultWaypoint> startPainter = new WaypointPainter<>(); // red pin = ride start
+    private final WaypointPainter<DefaultWaypoint> myPosPainter = new WaypointPainter<>(); // blue dot = me
+    private GeoPosition selectedPos; // pickup point of the new ride
+    private volatile GeoPosition myPos; // my live location (while sharing)
 
-    private final JTextField originField = new JTextField("Balçova",9);
-    private final JTextField timeField = new JTextField("08:30", 5);
-    private final JTextField seatsField = new JTextField("3", 3);
-    private final JTextField costField = new JTextField("0", 4);
-    private final JButton postRideButton = new JButton("Post Ride");
-    private final JLabel rideMsgLabel = new JLabel("Click map to pick start");
+    // ---- "New ride" form ----
+    private final JComboBox<String> districtBox = new JComboBox<>(DISTRICTS.keySet().toArray(new String[0]));
+    private final JComboBox<String> dayBox = new JComboBox<>(new String[] { "Today", "Tomorrow" });
+    private final JSpinner timeSpinner = new JSpinner(new SpinnerDateModel());
+    private final JSpinner seatsSpinner = new JSpinner(new SpinnerNumberModel(3, 1, 4, 1));
+    private final JSpinner costSpinner = new JSpinner(new SpinnerNumberModel(100, 0, 5000, 10));
+    private final JButton postRideButton = new JButton("Post ride");
+    private final JLabel rideMsgLabel = new JLabel(" ");
+    private boolean pickedOnMap = false; // true while a map click changes the combo box
 
+    // ---- "My rides" list ----
+    private final DefaultListModel<String> myRidesModel = new DefaultListModel<>();
+
+    // ---- Connection ----
     private final LaptopLocationService locationService = new LaptopLocationService();
     private UserSession currentSession;
     private Socket socket;
@@ -60,16 +128,27 @@ public class DriverPanel extends JPanel {
 
     public DriverPanel() {
         setLayout(new BorderLayout());
+        add(buildTopBar(), BorderLayout.NORTH);
+        add(buildMap(), BorderLayout.CENTER);
+        add(buildSidePanel(), BorderLayout.EAST);
 
-        // Top bar
+        // Start with the first district already picked
+        pickDistrict((String) districtBox.getSelectedItem());
+    }
+
+    // =========================== UI BUILDING ===========================
+
+    private JPanel buildTopBar() {
         JPanel topBar = new JPanel(new BorderLayout());
         topBar.setBorder(BorderFactory.createEmptyBorder(0, 14, 0, 0));
         statusLabel.setForeground(Color.RED);
 
         toggleButton.setEnabled(false); // enabled once connected to server
         toggleButton.addActionListener(e -> {
-            if (sharingLocation) stopSharing();
-            else startSharing();
+            if (sharingLocation)
+                stopSharing();
+            else
+                startSharing();
         });
 
         JPanel rightPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 14, 8));
@@ -78,62 +157,227 @@ public class DriverPanel extends JPanel {
 
         topBar.add(statusLabel, BorderLayout.WEST);
         topBar.add(rightPanel, BorderLayout.EAST);
-        add(topBar, BorderLayout.NORTH);
+        return topBar;
+    }
 
-        // Map
+    private JXMapViewer buildMap() {
         DefaultTileFactory tileFactory = new DefaultTileFactory(new OSMTileFactoryInfo());
         tileFactory.setUserAgent("SE360-Carpool-StudentProject/1.0");
         tileFactory.setThreadPoolSize(4);
         mapViewer.setTileFactory(tileFactory);
         mapViewer.setZoom(6);
         mapViewer.setAddressLocation(IEU_CAMPUS);
-        mapViewer.setOverlayPainter(markerPainter);
+
+        // My own location is a blue dot; the ride start is the normal red pin
+        myPosPainter.setRenderer((g, map, wp) -> {
+            Point2D p = map.getTileFactory().geoToPixel(wp.getPosition(), map.getZoom());
+            int x = (int) p.getX() - 7;
+            int y = (int) p.getY() - 7;
+            g.setColor(new Color(30, 120, 255));
+            g.fillOval(x, y, 14, 14);
+            g.setColor(Color.WHITE);
+            g.drawOval(x, y, 14, 14);
+        });
+        mapViewer.setOverlayPainter(new CompoundPainter<JXMapViewer>(startPainter, myPosPainter));
 
         MouseInputListener pan = new PanMouseInputListener(mapViewer);
         mapViewer.addMouseListener(pan);
         mapViewer.addMouseMotionListener(pan);
         mapViewer.addMouseWheelListener(new ZoomMouseWheelListenerCursor(mapViewer));
+
+        // Click = move the pickup point; the nearest district is picked automatically
         mapViewer.addMouseListener(new MouseAdapter() {
             @Override
             public void mouseClicked(MouseEvent e) {
-                if (e.getButton() != MouseEvent.BUTTON1) return;
+                if (e.getButton() != MouseEvent.BUTTON1)
+                    return;
                 selectedPos = mapViewer.convertPointToGeoPosition(e.getPoint());
-                markerPainter.setWaypoints(Set.of(new DefaultWaypoint(selectedPos)));
-                mapViewer.repaint();
-                rideMsgLabel.setForeground(Color.DARK_GRAY);
-                rideMsgLabel.setText(String.format("%.4f, %.4f", selectedPos.getLatitude(), selectedPos.getLongitude()));
+                pickedOnMap = true;
+                districtBox.setSelectedItem(nearestDistrict(selectedPos));
+                pickedOnMap = false;
+                updateMarkers();
             }
         });
-        add(mapViewer, BorderLayout.CENTER);
-
-        // Bottom ride bar
-        JPanel rideBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 8));
-        postRideButton.setEnabled(false);
-        postRideButton.addActionListener(e -> {
-            if (!connected || out == null) return;
-            String lat = selectedPos != null ? String.valueOf(selectedPos.getLatitude()) : "";
-            String lon = selectedPos != null ? String.valueOf(selectedPos.getLongitude()) : "";
-            postRideButton.setEnabled(false);
-            out.println("CREATE_RIDE|" + originField.getText().trim() + "|"
-                    + lat + "|" + lon + "|"
-                    + timeField.getText().trim() + "|"
-                    + seatsField.getText().trim() + "|"
-                    + costField.getText().trim().replace(',', '.'));
-        });
-        rideMsgLabel.setForeground(Color.GRAY);
-
-        rideBar.add(new JLabel("Start location:"));
-        rideBar.add(originField);
-        rideBar.add(new JLabel("Departure Time:"));
-        rideBar.add(timeField);
-        rideBar.add(new JLabel("Seats:"));
-        rideBar.add(seatsField);
-        rideBar.add(new JLabel("Cost:"));
-        rideBar.add(costField);
-        rideBar.add(postRideButton);
-        rideBar.add(rideMsgLabel);
-        add(rideBar, BorderLayout.SOUTH);
+        return mapViewer;
     }
+
+    private JPanel buildSidePanel() {
+        JPanel side = new JPanel(new BorderLayout(0, 8));
+        side.setPreferredSize(new Dimension(290, 0));
+        side.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
+        side.add(buildRideForm(), BorderLayout.NORTH);
+        side.add(buildMyRidesList(), BorderLayout.CENTER);
+        return side;
+    }
+
+    private JPanel buildRideForm() {
+        JPanel form = new JPanel(new GridBagLayout());
+        form.setBorder(BorderFactory.createTitledBorder("New ride → IEU Campus"));
+
+        // Choosing a district moves the map and the pin there
+        districtBox.addActionListener(e -> {
+            if (!pickedOnMap)
+                pickDistrict((String) districtBox.getSelectedItem());
+        });
+
+        // Time spinner shows only hours:minutes, starting one hour from now
+        timeSpinner.setEditor(new JSpinner.DateEditor(timeSpinner, "HH:mm"));
+        Date start = defaultTime();
+        timeSpinner.setValue(start);
+        // Late at night "one hour from now" is already tomorrow
+        LocalDate startDay = start.toInstant().atZone(ZoneId.systemDefault()).toLocalDate();
+        if (startDay.isAfter(LocalDate.now()))
+            dayBox.setSelectedIndex(1);
+
+        styleButton(postRideButton);
+        postRideButton.setEnabled(false); // enabled once connected
+        postRideButton.addActionListener(e -> postRide());
+
+        rideMsgLabel.setFont(rideMsgLabel.getFont().deriveFont(12f));
+
+        JLabel hint = new JLabel("Click the map to move the pickup point");
+        hint.setFont(hint.getFont().deriveFont(Font.PLAIN, 11f));
+        hint.setForeground(TEXT_MUTED);
+
+        int row = 0;
+        addRow(form, row++, "From", districtBox);
+        addFull(form, row++, hint);
+        addRow(form, row++, "Day", dayBox);
+        addRow(form, row++, "Time", timeSpinner);
+        addRow(form, row++, "Seats", seatsSpinner);
+        addRow(form, row++, "Total cost (TL)", costSpinner);
+        addFull(form, row++, postRideButton);
+        addFull(form, row, rideMsgLabel);
+        return form;
+    }
+
+    private JScrollPane buildMyRidesList() {
+        JList<String> list = new JList<>(myRidesModel);
+        list.setFixedCellHeight(-1); // each row can be as tall as its text
+        JScrollPane scroll = new JScrollPane(list);
+        scroll.setBorder(BorderFactory.createTitledBorder("My rides"));
+        return scroll;
+    }
+
+    // One "label | field" row in the form
+    private void addRow(JPanel form, int row, String label, JComponent field) {
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridy = row;
+        c.insets = new Insets(4, 6, 4, 6);
+        c.anchor = GridBagConstraints.WEST;
+        c.gridx = 0;
+        form.add(new JLabel(label), c);
+        c.gridx = 1;
+        c.weightx = 1;
+        c.fill = GridBagConstraints.HORIZONTAL;
+        form.add(field, c);
+    }
+
+    // A component that uses the whole row
+    private void addFull(JPanel form, int row, JComponent comp) {
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridy = row;
+        c.gridx = 0;
+        c.gridwidth = 2;
+        c.insets = new Insets(4, 6, 4, 6);
+        c.fill = GridBagConstraints.HORIZONTAL;
+        form.add(comp, c);
+    }
+
+    // Flat dark button, like in LoginDialog
+    private void styleButton(JButton b) {
+        b.setUI(new BasicButtonUI());
+        b.setBackground(PRIMARY);
+        b.setForeground(Color.WHITE);
+        b.setFont(b.getFont().deriveFont(Font.BOLD, 13f));
+        b.setFocusPainted(false);
+        b.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
+        b.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        // Gray while disabled (not connected / waiting for the server)
+        b.addPropertyChangeListener("enabled", e -> b.setBackground(b.isEnabled() ? PRIMARY : DISABLED));
+        b.setBackground(b.isEnabled() ? PRIMARY : DISABLED);
+    }
+
+    // =========================== RIDE FORM LOGIC ===========================
+
+    // Puts the pin on the district center and moves the map there
+    private void pickDistrict(String name) {
+        selectedPos = DISTRICTS.get(name);
+        mapViewer.setAddressLocation(selectedPos);
+        updateMarkers();
+    }
+
+    // The district whose center is closest to the clicked point
+    private String nearestDistrict(GeoPosition pos) {
+        String best = null;
+        double bestDist = Double.MAX_VALUE;
+        for (Map.Entry<String, GeoPosition> e : DISTRICTS.entrySet()) {
+            double dLat = e.getValue().getLatitude() - pos.getLatitude();
+            double dLon = e.getValue().getLongitude() - pos.getLongitude();
+            double dist = dLat * dLat + dLon * dLon; // no sqrt needed just to compare
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = e.getKey();
+            }
+        }
+        return best;
+    }
+
+    // One hour from now, rounded to the next quarter (e.g. 14:07 -> 15:15)
+    private Date defaultTime() {
+        Calendar cal = Calendar.getInstance();
+        cal.add(Calendar.HOUR_OF_DAY, 1);
+        int minute = cal.get(Calendar.MINUTE);
+        cal.add(Calendar.MINUTE, (15 - minute % 15) % 15);
+        cal.set(Calendar.SECOND, 0);
+        return cal.getTime();
+    }
+
+    private void postRide() {
+        if (!connected || out == null)
+            return;
+
+        // Day box + time spinner -> one LocalDateTime
+        LocalDate day = dayBox.getSelectedIndex() == 0 ? LocalDate.now() : LocalDate.now().plusDays(1);
+        Date picked = (Date) timeSpinner.getValue();
+        LocalTime time = picked.toInstant().atZone(ZoneId.systemDefault()).toLocalTime().withSecond(0).withNano(0);
+        LocalDateTime departure = LocalDateTime.of(day, time);
+
+        if (!departure.isAfter(LocalDateTime.now())) { // quick check before asking the server
+            showRideMessage("This time has already passed", ERROR);
+            return;
+        }
+
+        postRideButton.setEnabled(false); // until the server answers
+        // CREATE_RIDE|originName|lat|lon|departureTime|seats|totalCost
+        out.println("CREATE_RIDE|" + districtBox.getSelectedItem() + "|"
+                + selectedPos.getLatitude() + "|" + selectedPos.getLongitude() + "|"
+                + departure.format(TIME_FORMAT) + "|"
+                + seatsSpinner.getValue() + "|"
+                + costSpinner.getValue());
+    }
+
+    private void showRideMessage(String text, Color color) {
+        rideMsgLabel.setForeground(color);
+        rideMsgLabel.setText("<html>" + text + "</html>"); // html = long text wraps
+    }
+
+    // Redraws both markers: red pin = ride start, blue dot = me
+    private void updateMarkers() {
+        Set<DefaultWaypoint> start = new HashSet<>();
+        if (selectedPos != null)
+            start.add(new DefaultWaypoint(selectedPos));
+        startPainter.setWaypoints(start);
+
+        Set<DefaultWaypoint> me = new HashSet<>();
+        if (myPos != null)
+            me.add(new DefaultWaypoint(myPos));
+        myPosPainter.setWaypoints(me);
+
+        mapViewer.repaint();
+    }
+
+    // =========================== SERVER MESSAGES ===========================
 
     public void bindSession(UserSession session) {
         this.currentSession = session;
@@ -141,7 +385,8 @@ public class DriverPanel extends JPanel {
     }
 
     private void connectToServer() {
-        if (currentSession == null) return;
+        if (currentSession == null)
+            return;
 
         Thread connThread = new Thread(() -> {
             try {
@@ -155,45 +400,76 @@ public class DriverPanel extends JPanel {
                 if (currentSession.getToken() != null) {
                     out.println("AUTH|" + currentSession.getToken());
                 }
-                updateConnectionState(true);
+                SwingUtilities.invokeLater(() -> updateConnectionState(true));
 
                 String line;
                 while ((line = in.readLine()) != null) {
                     handleServerMessage(line);
                 }
-            }
-            catch (Exception ignored) {}
-            finally {
+            } catch (Exception ignored) {
+            } finally {
                 stopSharing();
-                updateConnectionState(false);
+                SwingUtilities.invokeLater(() -> updateConnectionState(false));
             }
         });
         connThread.setDaemon(true);
         connThread.start();
     }
 
+    // Called from the socket thread, so UI changes go through invokeLater
     private void handleServerMessage(String line) {
-        if ("RIDE_OK".equals(line)) {
-            postRideButton.setEnabled(connected);
-            rideMsgLabel.setForeground(new Color(0, 130, 0));
-            rideMsgLabel.setText("Ride created");
-            clearRideForm();
-        }
-        else if ("RIDE_FAIL".equals(line)) {
-            postRideButton.setEnabled(connected);
-            rideMsgLabel.setForeground(Color.RED);
-            rideMsgLabel.setText("Ride failed");
-        }
+        SwingUtilities.invokeLater(() -> {
+            if (line.startsWith("AUTH_OK")) {
+                out.println("MY_RIDES"); // logged in: load my rides
+            } else if ("RIDE_OK".equals(line)) {
+                postRideButton.setEnabled(connected);
+                showRideMessage("Ride posted", SUCCESS);
+                out.println("MY_RIDES"); // show the new ride in the list
+            } else if (line.startsWith("RIDE_FAIL")) {
+                postRideButton.setEnabled(connected);
+                String[] f = line.split("\\|", 2); // RIDE_FAIL|reason
+                showRideMessage(f.length == 2 ? f[1] : "Ride failed", ERROR);
+            } else if (line.startsWith("MY_RIDES|")) {
+                // MY_RIDES|id,origin,time,free,taken,cost,names;...
+                myRidesModel.clear();
+                for (String entry : line.substring("MY_RIDES|".length()).split(";")) {
+                    if (!entry.isBlank())
+                        myRidesModel.addElement(formatRide(entry));
+                }
+            } else if (line.startsWith("NEW_PASSENGER|")) {
+                // NEW_PASSENGER|rideId,name,phone (pushed by the server)
+                String[] f = line.substring("NEW_PASSENGER|".length()).split(",");
+                Toolkit.getDefaultToolkit().beep();
+                showRideMessage("New passenger: " + (f.length > 1 ? f[1] : "?"), SUCCESS);
+                out.println("MY_RIDES"); // refresh seats and names
+            }
+        });
     }
 
-    private void clearRideForm() {
-        selectedPos = null;
-        originField.setText("Balçova");
-        timeField.setText("08:30");
-        seatsField.setText("3");
-        costField.setText("0");
-        markerPainter.setWaypoints(Set.of());
-        mapViewer.repaint();
+    // "1,Bornova,2026-12-20 08:30,2,1,90.0,Ayşe Yılmaz/Can Şahin" -> 3-line html
+    // row
+    private String formatRide(String entry) {
+        String[] f = entry.split(",", -1);
+        if (f.length < 7)
+            return entry;
+
+        String when = f[2];
+        try {
+            LocalDateTime t = LocalDateTime.parse(f[2], TIME_FORMAT);
+            String day = t.toLocalDate().equals(LocalDate.now()) ? "Today" : "Tomorrow";
+            when = day + " " + t.toLocalTime();
+        } catch (Exception ignored) {
+        }
+
+        int free = Integer.parseInt(f[3]);
+        int taken = Integer.parseInt(f[4]);
+        String names = "-".equals(f[6]) ? "No passengers yet" : f[6].replace("/", ", ");
+
+        return "<html><div style='padding:4px'>"
+                + "<b>" + f[1] + "</b> &nbsp;" + when + "<br>"
+                + taken + "/" + (free + taken) + " seats taken &nbsp;·&nbsp; " + f[5] + " TL<br>"
+                + "<font color='#6c757d'>" + names + "</font>"
+                + "</div></html>";
     }
 
     private void updateConnectionState(boolean isConnected) {
@@ -204,32 +480,40 @@ public class DriverPanel extends JPanel {
         if (isConnected) {
             statusLabel.setText("Status: Connected");
             statusLabel.setForeground(Color.BLUE);
-        }
-        else {
+        } else {
             statusLabel.setText("Status: Disconnected");
             statusLabel.setForeground(Color.RED);
         }
     }
 
+    // =========================== LOCATION SHARING ===========================
+
     private void startSharing() {
-        if (!connected || out == null) return;
+        if (!connected || out == null)
+            return;
 
         sharingLocation = true;
         toggleButton.setText("Stop Sharing");
 
         Thread locThread = new Thread(() -> {
             while (connected && sharingLocation) {
-                DriverLocation loc = locationService.getClosestLocation();
+                DriverLocation loc = locationService.getClosestLocation(); // takes a few seconds
+                if (!sharingLocation) {
+                    break; // "Stop Sharing" was pressed while we were waiting: don't send it
+                }
                 if (loc != null) {
                     out.println(loc.toProtocolMessage(currentSession.getAccountId()));
                     String text = String.format("Location: %.5f, %.5f", loc.getLatitude(), loc.getLongitude());
-                    coordLabel.setText(text);
+                    myPos = new GeoPosition(loc.getLatitude(), loc.getLongitude());
+                    SwingUtilities.invokeLater(() -> {
+                        coordLabel.setText(text);
+                        updateMarkers();
+                    });
                 }
 
                 try {
                     Thread.sleep(5000);
-                }
-                catch (InterruptedException ignored) {
+                } catch (InterruptedException ignored) {
                     break;
                 }
             }
@@ -239,8 +523,15 @@ public class DriverPanel extends JPanel {
     }
 
     private void stopSharing() {
+        if (sharingLocation && out != null) {
+            out.println("STOP_LOC"); // ask the server to remove me from the maps
+        }
         sharingLocation = false;
-        toggleButton.setText("Share Location");
-        coordLabel.setText("Location: -");
+        myPos = null;
+        SwingUtilities.invokeLater(() -> {
+            toggleButton.setText("Share Location");
+            coordLabel.setText("Location: -");
+            updateMarkers();
+        });
     }
 }

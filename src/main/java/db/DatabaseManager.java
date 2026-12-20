@@ -420,14 +420,24 @@ public class DatabaseManager {
     }
 
     public enum ReserveResult {
-        OK, FULL, TIME_CLASH, ERROR
+        OK, FULL, DEPARTED, TIME_CLASH, ERROR
     }
 
     // Locks one seat. Rule: a passenger can't hold two seats less than 1 hour apart
     public synchronized ReserveResult reserveRide(int rideId, int passengerId) {
         try {
             conn.setAutoCommit(false);
-
+            // 0) Has this ride already left? Then nobody can join it any more
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT 1 FROM rides WHERE id = ? AND departure_time > " + NOW_SQL)) {
+                ps.setInt(1, rideId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        conn.rollback();
+                        return ReserveResult.DEPARTED;
+                    }
+                }
+            }
             // 1) Does this passenger already have a seat less than 60 minutes away from
             // this ride?
             // julianday() turns "2026-12-20 08:30" into a number of days,
@@ -504,11 +514,15 @@ public class DatabaseManager {
         String sql = "SELECT r.id, r.origin_name, r.departure_time, r.available_seats, r.total_cost, "
                 + "  (SELECT COUNT(*) FROM reservations res "
                 + "     WHERE res.ride_id = r.id AND res.status = 'ACCEPTED'), "
-                + "  (SELECT GROUP_CONCAT(u.first_name || ' ' || u.last_name, '/') FROM reservations res "
+                // each passenger as "id:First Last" so the driver can pick one to report
+                + "  (SELECT GROUP_CONCAT(u.id || ':' || u.first_name || ' ' || u.last_name, '/') FROM reservations res "
                 + "     JOIN users u ON u.id = res.passenger_id "
-                + "     WHERE res.ride_id = r.id AND res.status = 'ACCEPTED') "
+                + "     WHERE res.ride_id = r.id AND res.status = 'ACCEPTED'), "
+                + "  r.departure_time <= " + NOW_SQL + " AS done " // 1 = already left, 0 = upcoming
                 + "FROM rides r "
-                + "WHERE r.driver_id = ? AND r.status = 'PLANNED' AND r.departure_time > " + NOW_SQL + " "
+                // upcoming rides + rides of the last 7 days (so they can still be reported)
+                + "WHERE r.driver_id = ? AND r.status = 'PLANNED' "
+                + "  AND r.departure_time > strftime('%Y-%m-%d %H:%M', 'now', 'localtime', '-7 days') "
                 + "ORDER BY r.departure_time";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, driverId);
@@ -517,7 +531,8 @@ public class DatabaseManager {
                     String names = rs.getString(7); // null when there are no passengers
                     list.add(rs.getInt(1) + "," + rs.getString(2) + "," + rs.getString(3) + ","
                             + rs.getInt(4) + "," + rs.getInt(6) + "," + rs.getDouble(5) + ","
-                            + (names == null ? "-" : names));
+                            + (names == null ? "-" : names) + ","
+                            + (rs.getInt("done") == 1 ? "done" : "upcoming"));
                 }
             }
         } catch (SQLException e) {
@@ -617,8 +632,7 @@ public class DatabaseManager {
                 + "FROM reservations res "
                 + "JOIN rides r ON res.ride_id = r.id "
                 + "JOIN users u ON r.driver_id = u.id "
-                + "WHERE res.passenger_id = ? AND res.status = 'ACCEPTED' AND r.status = 'PLANNED' AND r.departure_time >"
-                + NOW_SQL + ""
+                + "WHERE res.passenger_id = ? AND res.status = 'ACCEPTED' AND r.status = 'PLANNED' AND r.departure_time > strftime('%Y-%m-%d %H:%M', 'now', 'localtime', '-7 days')"
                 + "ORDER BY r.departure_time";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, passengerId);
@@ -630,8 +644,9 @@ public class DatabaseManager {
                     double lat = rs.getDouble("origin_lat");
                     double lon = rs.getDouble("origin_lon");
                     String driverName = rs.getString("first_name") + " " + rs.getString("last_name");
+                    String state = rs.getInt("done") == 1 ? "done" : "upcoming";
 
-                    seats.add(id + "," + origin + "," + time + "," + lat + "," + lon + "," + driverName);
+                    seats.add(id + "," + origin + "," + time + "," + lat + "," + lon + "," + driverName + "," + state);
                 }
             }
         } catch (SQLException e) {
@@ -641,6 +656,36 @@ public class DatabaseManager {
     }
 
     // ======================= COMPLAINT =======================
+    // Did this passenger really have a seat on this ride?
+    public synchronized boolean hasSeatOn(int passengerId, int rideId) {
+        String sql = "SELECT 1 FROM reservations WHERE passenger_id = ? AND ride_id = ? AND status = 'ACCEPTED'";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, passengerId);
+            ps.setInt(2, rideId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        } catch (SQLException e) {
+            System.err.println("Seat check error: " + e.getMessage());
+            return false;
+        }
+    }
+
+    // Has this person already reported this person for this ride? (one report each)
+    public synchronized boolean hasReported(int reporterId, int reportedId, int rideId) {
+        String sql = "SELECT 1 FROM complaints WHERE reporter_id = ? AND reported_id = ? AND ride_id = ?";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, reporterId);
+            ps.setInt(2, reportedId);
+            ps.setInt(3, rideId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        } catch (SQLException e) {
+            System.err.println("Report check error: " + e.getMessage());
+            return true; // on error, don't allow a duplicate
+        }
+    }
 
     public synchronized boolean createComplaint(int reporterId, int reportedId, Integer rideId, String reason) {
         String sql = "INSERT INTO complaints (reporter_id, reported_id, ride_id, reason) VALUES (?, ?, ?, ?)";

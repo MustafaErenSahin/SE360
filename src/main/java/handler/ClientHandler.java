@@ -120,7 +120,10 @@ public class ClientHandler implements Runnable {
                 send("ERROR|Passengers only");
                 return;
             }
+
             send("MY_SEATS|" + String.join(";", server.getMySeats(user.id())));
+        } else if ("REPORT".equals(parts[0])) {
+            handleReport(message);
         }
 
         else if ("ADMIN_WATCH".equals(parts[0])) {
@@ -385,10 +388,65 @@ public class ClientHandler implements Runnable {
                 send("RESERVE_OK");
                 System.out.println(user.fullName() + " reserved a seat on ride #" + rideId);
             }
+            case DEPARTED -> send("RESERVE_FAIL|This ride has already left");
             case FULL -> send("RESERVE_FAIL|No free seat left");
             case TIME_CLASH -> send("RESERVE_FAIL|You already have a seat within 1 hour of this ride");
             case ERROR -> send("RESERVE_FAIL|Database error");
         }
     }
 
+    // REPORT|rideId|reportedUserId|reason
+    // Passenger: reportedUserId is ignored, the ride's driver is reported.
+    // Driver: reports one of the passengers of their own ride.
+    private void handleReport(String message) {
+        String[] p = message.split("\\|", 4); // reason is the last part (may contain anything but "|")
+        if (user == null) {
+            send("REPORT_FAIL|Log in first");
+            return;
+        }
+        if (p.length != 4 || p[3].isBlank()) {
+            send("REPORT_FAIL|Write a reason");
+            return;
+        }
+        int rideId;
+        int reportedId;
+        try {
+            rideId = Integer.parseInt(p[1].trim());
+            reportedId = Integer.parseInt(p[2].trim());
+        } catch (NumberFormatException ex) {
+            send("REPORT_FAIL|Invalid request");
+            return;
+        }
+
+        int driverId = server.getRideDriverId(rideId);
+        if (user.role() == UserRole.PASSENGER) {
+            // passengers can only report the driver of a ride they were on
+            if (!server.hasSeatOn(user.id(), rideId)) {
+                send("REPORT_FAIL|You were not on this ride");
+                return;
+            }
+            reportedId = driverId;
+        } else if (user.role() == UserRole.DRIVER) {
+            // drivers can only report a passenger of their own ride
+            if (driverId != user.id() || !server.hasSeatOn(reportedId, rideId)) {
+                send("REPORT_FAIL|This passenger was not on your ride");
+                return;
+            }
+        } else {
+            send("REPORT_FAIL|Only drivers and passengers can report");
+            return;
+        }
+
+        // one report per person, per ride
+        if (server.hasReported(user.id(), reportedId, rideId)) {
+            send("REPORT_FAIL|You already reported this ride");
+            return;
+        }
+        if (server.createComplaint(user.id(), reportedId, rideId, p[3].trim())) {
+            send("REPORT_OK");
+            System.out.println("Report: user " + user.id() + " -> user " + reportedId + " (ride #" + rideId + ")");
+        } else {
+            send("REPORT_FAIL|Could not save");
+        }
+    }
 }

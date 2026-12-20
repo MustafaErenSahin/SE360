@@ -30,6 +30,8 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -42,12 +44,14 @@ import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JList;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JSpinner;
 import javax.swing.SpinnerDateModel;
 import javax.swing.SpinnerNumberModel;
 import javax.swing.SwingUtilities;
+import javax.swing.Timer;
 import javax.swing.event.MouseInputListener;
 import javax.swing.plaf.basic.BasicButtonUI;
 
@@ -121,6 +125,14 @@ public class DriverPanel extends JPanel {
 
     // ---- "My rides" list ----
     private final DefaultListModel<String> myRidesModel = new DefaultListModel<>();
+    private final JList<String> myRidesList = new JList<>(myRidesModel);
+    private final List<String> myRidesData = new ArrayList<>(); // raw server lines, same order as the list
+    // Ask the server for fresh data every 30 s (so rides that already left get
+    // marked "Done")
+    private final Timer refreshTimer = new Timer(30_000, e -> {
+        if (this.connected && this.out != null)
+            this.out.println("MY_RIDES");
+    });
 
     // ---- Connection ----
     private final LaptopLocationService locationService = new LaptopLocationService();
@@ -254,12 +266,46 @@ public class DriverPanel extends JPanel {
         return form;
     }
 
-    private JScrollPane buildMyRidesList() {
-        JList<String> list = new JList<>(myRidesModel);
-        list.setFixedCellHeight(-1); // each row can be as tall as its text
-        JScrollPane scroll = new JScrollPane(list);
+    private JPanel buildMyRidesList() {
+        myRidesList.setFixedCellHeight(-1); // each row can be as tall as its text
+        JScrollPane scroll = new JScrollPane(myRidesList);
         scroll.setBorder(BorderFactory.createTitledBorder("My rides"));
-        return scroll;
+
+        JButton reportBtn = new JButton("Report a passenger");
+        reportBtn.addActionListener(e -> reportPassenger());
+
+        JPanel panel = new JPanel(new BorderLayout());
+        panel.add(scroll, BorderLayout.CENTER);
+        panel.add(reportBtn, BorderLayout.SOUTH);
+        return panel;
+    }
+
+    // Driver picks a ride, then one of its passengers, then writes a reason
+    private void reportPassenger() {
+        int i = myRidesList.getSelectedIndex();
+        if (out == null || i < 0 || i >= myRidesData.size()) {
+            showRideMessage("Select a ride first", ERROR);
+            return;
+        }
+        String[] f = myRidesData.get(i).split(",", -1);
+        // f[0]=rideId ... f[6]=passengers as "id:name/id:name" (or "-")
+        if ("-".equals(f[6])) {
+            showRideMessage("This ride has no passengers", ERROR);
+            return;
+        }
+        String[] passengers = f[6].split("/");
+        String choice = (String) JOptionPane.showInputDialog(this, "Which passenger?", "Report",
+                JOptionPane.PLAIN_MESSAGE, null, passengers, passengers[0]);
+        if (choice == null)
+            return; // Cancel
+        String passengerId = choice.split(":")[0];
+
+        String reason = JOptionPane.showInputDialog(this, "What went wrong?");
+        if (reason == null || reason.isBlank())
+            return;
+        reason = reason.replace("|", " "); // "|" would break our protocol
+        // REPORT|rideId|reportedUserId|reason
+        out.println("REPORT|" + f[0] + "|" + passengerId + "|" + reason);
     }
 
     // One "label | field" row in the form
@@ -424,6 +470,7 @@ public class DriverPanel extends JPanel {
         SwingUtilities.invokeLater(() -> {
             if (line.startsWith("AUTH_OK")) {
                 out.println("MY_RIDES"); // logged in: load my rides
+                refreshTimer.start();
             } else if ("RIDE_OK".equals(line)) {
                 postRideButton.setEnabled(connected);
                 showRideMessage("Ride posted", SUCCESS);
@@ -434,11 +481,22 @@ public class DriverPanel extends JPanel {
                 showRideMessage(f.length == 2 ? f[1] : "Ride failed", ERROR);
             } else if (line.startsWith("MY_RIDES|")) {
                 // MY_RIDES|id,origin,time,free,taken,cost,names;...
+                int selected = myRidesList.getSelectedIndex(); // keep the selection after a refresh
                 myRidesModel.clear();
+                myRidesData.clear();
                 for (String entry : line.substring("MY_RIDES|".length()).split(";")) {
-                    if (!entry.isBlank())
+                    if (!entry.isBlank()) {
+                        myRidesData.add(entry);
                         myRidesModel.addElement(formatRide(entry));
+                    }
                 }
+                if (selected >= 0 && selected < myRidesModel.size())
+                    myRidesList.setSelectedIndex(selected);
+            } else if ("REPORT_OK".equals(line)) {
+                showRideMessage("Report sent to admin", SUCCESS);
+            } else if (line.startsWith("REPORT_FAIL")) {
+                String[] f = line.split("\\|", 2); // REPORT_FAIL|reason
+                showRideMessage(f.length == 2 ? f[1] : "Report failed", ERROR);
             } else if (line.startsWith("NEW_PASSENGER|")) {
                 // NEW_PASSENGER|rideId,name,phone (pushed by the server)
                 String[] f = line.substring("NEW_PASSENGER|".length()).split(",");
@@ -473,7 +531,17 @@ public class DriverPanel extends JPanel {
 
         int free = Integer.parseInt(f[3]);
         int taken = Integer.parseInt(f[4]);
-        String names = "-".equals(f[6]) ? "No passengers yet" : f[6].replace("/", ", ");
+        // "5:Mehmet Kaya/6:Zeynep Demir" -> "Mehmet Kaya, Zeynep Demir" (ids are only
+        // for reporting)
+        String names = "No passengers yet";
+        if (!"-".equals(f[6])) {
+            List<String> list = new ArrayList<>();
+            for (String p : f[6].split("/"))
+                list.add(p.substring(p.indexOf(':') + 1));
+            names = String.join(", ", list);
+        }
+        if (f.length > 7 && "done".equals(f[7]))
+            when = "<font color='#6c757d'>Done · " + when + "</font>";
 
         return "<html><div style='padding:4px'>"
                 + "<b>" + f[1] + "</b> &nbsp;" + when + "<br>"

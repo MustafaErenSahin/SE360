@@ -162,9 +162,40 @@ public class PassengerPanel extends JPanel {
         rightPanel.add(ridesPanel);
         JScrollPane seatScroll = new JScrollPane(seatList);
         seatScroll.setBorder(BorderFactory.createTitledBorder("My seats (select to see pickup)"));
-        rightPanel.add(seatScroll);
+
+        // Report: complain about the driver of the selected seat
+        JButton reportBtn = new JButton("Report");
+        reportBtn.addActionListener(e -> {
+            int i = seatList.getSelectedIndex();
+            if (out == null || i < 0 || i >= seatData.size()) {
+                resMsgLabel.setText("Select a seat first");
+                return;
+            }
+            String rideId = seatData.get(i).split(",")[0];
+            String reason = JOptionPane.showInputDialog(this, "What went wrong?");
+            if (reason == null || reason.isBlank())
+                return; // user pressed Cancel
+            reason = reason.replace("|", " "); // "|" would break our protocol
+            // REPORT|rideId|reportedUserId|reason (0: the server reports this ride's
+            // driver)
+            out.println("REPORT|" + rideId + "|0|" + reason);
+        });
+
+        JPanel seatPanel = new JPanel(new BorderLayout());
+        seatPanel.add(seatScroll, BorderLayout.CENTER);
+        seatPanel.add(reportBtn, BorderLayout.SOUTH);
+        rightPanel.add(seatPanel);
         add(rightPanel, BorderLayout.EAST);
     }
+
+    // Ask the server for fresh lists every 30 s, so rides that already left
+    // disappear
+    private final Timer refreshTimer = new Timer(30_000, e -> {
+        if (out != null) {
+            out.println("LIST_RIDES");
+            out.println("MY_SEATS");
+        }
+    });
 
     public void bindSession(UserSession session) {
         this.currentSession = session;
@@ -190,7 +221,10 @@ public class PassengerPanel extends JPanel {
                 }
                 out.println("LIST_RIDES");
                 out.println("MY_SEATS");
-                SwingUtilities.invokeLater(() -> updateConnectionState(true));
+                SwingUtilities.invokeLater(() -> {
+                    updateConnectionState(true);
+                    refreshTimer.start();
+                });
 
                 String line;
                 while ((line = in.readLine()) != null) {
@@ -235,6 +269,15 @@ public class PassengerPanel extends JPanel {
             }
             return;
         }
+        if ("REPORT_OK".equals(line)) {
+            SwingUtilities.invokeLater(() -> resMsgLabel.setText("Report sent to admin"));
+            return;
+        }
+        if (line.startsWith("REPORT_FAIL")) {
+            String[] f = line.split("\\|", 2);
+            SwingUtilities.invokeLater(() -> resMsgLabel.setText(f.length == 2 ? f[1] : "Report failed"));
+            return;
+        }
         if (line.startsWith("MY_SEATS|")) {
             List<String> raw = new ArrayList<>();
             for (String entry : line.substring("MY_SEATS|".length()).split(";")) {
@@ -248,8 +291,10 @@ public class PassengerPanel extends JPanel {
                 for (String entry : raw) {
                     String[] f = entry.split(",");
                     // f[0]=id f[1]=origin f[2]=time f[3]=lat f[4]=lon f[5]=driver
+                    // f[6]=done/upcoming
                     seatData.add(entry); // keep the full line (with lat/lon)
-                    seatListModel.addElement(f[1] + " – " + f[2] + " – " + f[5]);
+                    boolean done = f.length > 6 && "done".equals(f[6]);
+                    seatListModel.addElement((done ? "[DONE] " : "") + f[1] + " – " + f[2] + " – " + f[5]);
                 }
                 refreshMarkers();
             });

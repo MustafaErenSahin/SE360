@@ -204,6 +204,10 @@ public class TransportServer {
         return db.getRidesOfDriver(driverId);
     }
 
+    public int getRideDriverId(int rideId) {
+        return db.getRideDriverId(rideId);
+    }
+
     public List<String> getMySeats(int passengerId) {
         return db.getMySeats(passengerId);
     }
@@ -241,4 +245,18 @@ public class TransportServer {
         TransportServer server = new TransportServer();
         server.start();
     }
+
+    // --------------------COMPLAINT----------------------
+    public boolean hasSeatOn(int passengerId, int rideId) {
+        return db.hasSeatOn(passengerId, rideId);
+    }
+
+    public boolean hasReported(int reporterId, int reportedId, int rideId) {
+        return db.hasReported(reporterId, reportedId, rideId);
+    }
+
+    public boolean createComplaint(int reporterId, int reportedId, int rideId, String reason) {
+        return db.createComplaint(reporterId, reportedId, rideId, reason);
+    }
+
 }

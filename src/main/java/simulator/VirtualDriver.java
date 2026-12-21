@@ -4,22 +4,55 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.net.Socket;
+import java.util.List;
 
 public class VirtualDriver implements Runnable {
-    private static final double CAMPUS_LAT = 38.3878;
-    private static final double CAMPUS_LON = 27.0434;
-    private static final double STEP = 0.002; // her adımda ~200 m
+    private static final double STEP_METERS = 200; // distance per tick (sped up for the demo)
 
     private final String driverId;
-    private double lat, lon;
+    private final List<double[]> route;
+    private int nextIndex;     // index of the next waypoint we drive towards
+    private double lat, lon;   // current position
     private volatile boolean running = true;
 
     public void stop() { running = false; }
 
-    public VirtualDriver(String driverId, double lat, double lon) {
+    public VirtualDriver(String driverId, List<double[]> route) {
         this.driverId = driverId;
-        this.lat = lat;
-        this.lon = lon;
+        this.route = route;
+        // start somewhere random on the route so drivers on the same route do not overlap
+        int start = (int) (Math.random() * (route.size() - 1));
+        this.lat = route.get(start)[0];
+        this.lon = route.get(start)[1];
+        this.nextIndex = start + 1;
+    }
+
+    // Approximate distance in meters (good enough for a few km)
+    private static double metersBetween(double lat1, double lon1, double lat2, double lon2) {
+        double dLat = (lat2 - lat1) * 111_320;
+        double dLon = (lon2 - lon1) * 111_320 * Math.cos(Math.toRadians(lat1));
+        return Math.sqrt(dLat * dLat + dLon * dLon);
+    }
+
+    // Moves STEP_METERS along the route; returns true when the campus is reached
+    private boolean moveAlongRoute() {
+        double budget = STEP_METERS;
+        while (budget > 0 && nextIndex < route.size()) {
+            double[] target = route.get(nextIndex);
+            double d = metersBetween(lat, lon, target[0], target[1]);
+            if (d <= budget) {
+                lat = target[0];
+                lon = target[1];
+                budget -= d;
+                nextIndex++;
+            } else {
+                double fraction = budget / d;
+                lat += (target[0] - lat) * fraction;
+                lon += (target[1] - lon) * fraction;
+                budget = 0;
+            }
+        }
+        return nextIndex >= route.size();
     }
 
     @Override
@@ -37,17 +70,11 @@ public class VirtualDriver implements Runnable {
             SimulatorStats.connected.incrementAndGet();
             registered = true;
             while (running) {
-                double dLat = CAMPUS_LAT - lat;
-                double dLon = CAMPUS_LON - lon;
-                double distance = Math.sqrt(dLat * dLat + dLon * dLon);
-
-                if (distance < 0.0005) { // kampüse vardı, yeni yerden başla
-                    lat = 38.42 + (Math.random() - 0.5) * 0.1;
-                    lon = 27.13 + (Math.random() - 0.5) * 0.1;
-                } else {
-                    double step = Math.min(STEP, distance); // kampüsü geçmesin
-                    lat += dLat / distance * step;
-                    lon += dLon / distance * step;
+                boolean arrived = moveAlongRoute();
+                if (arrived) { // reached the campus: start the same route again
+                    lat = route.get(0)[0];
+                    lon = route.get(0)[1];
+                    nextIndex = 1;
                 }
 
                 out.println("DRIVER_LOC|" + driverId + "|" + lat + "|" + lon);
@@ -55,17 +82,16 @@ public class VirtualDriver implements Runnable {
                     throw new java.io.IOException("Connection lost");
                 }
                 SimulatorStats.messagesSent.incrementAndGet();
-                System.out.printf("%s -> %.5f, %.5f (remaining: %.4f)%n", driverId, lat, lon, distance);
-                Thread.sleep(2000); // 2 saniyede bir
+                System.out.printf("%s -> %.5f, %.5f (waypoint %d/%d)%n", driverId, lat, lon, nextIndex, route.size());
+                Thread.sleep(2000); // every 2 seconds
             }
         } catch (Exception e) {
             System.out.println(driverId + " error: " + e.getMessage());
             SimulatorStats.errors.incrementAndGet();
-        }finally {
-            if(registered){
+        } finally {
+            if (registered) {
                 SimulatorStats.connected.decrementAndGet();
             }
         }
     }
-
 }

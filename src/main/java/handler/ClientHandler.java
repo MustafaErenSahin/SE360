@@ -6,10 +6,7 @@ import model.User;
 import model.UserRole;
 import server.TransportServer;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.PrintWriter;
+import java.io.*;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
@@ -557,6 +554,14 @@ public class ClientHandler implements Runnable {
         if (driverId != null) {
             server.clearDriverLocation(driverId);
             System.out.println("Driver stopped sharing: " + driverId);
+        }
+    }
+
+    public void kick(String reason) {
+        send("BANNED|" + reason);
+        try {
+            clientSocket.close();
+        } catch (IOException ignored) {
         }
     }
 }

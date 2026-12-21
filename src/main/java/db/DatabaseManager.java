@@ -40,8 +40,6 @@ public class DatabaseManager {
         }
     }
 
-    // ======================= TABLES =======================
-
     private void createTables() throws SQLException {
         String[] ddl = {
                 // 0) Fake school records: only students listed here can sign up
@@ -144,7 +142,7 @@ public class DatabaseManager {
         }
     }
 
-    // ======================= USER =======================
+    // ======================= 1) ACCOUNT =======================
 
     public enum SignupResult {
         OK,
@@ -220,76 +218,6 @@ public class DatabaseManager {
         }
     }
 
-    public synchronized void setBanned(int userId, boolean banned) {
-        String sql = "UPDATE users SET is_banned = ? WHERE id = ?";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setInt(1, banned ? 1 : 0);
-            ps.setInt(2, userId);
-            ps.executeUpdate();
-        } catch (SQLException e) {
-            System.err.println("Ban error: " + e.getMessage());
-        }
-    }
-
-    // Returns every user (for the admin panel), newest first
-    public synchronized List<User> listUsers() {
-        List<User> users = new ArrayList<>();
-        String sql = "SELECT * FROM users ORDER BY id DESC";
-        try (Statement st = conn.createStatement();
-                ResultSet rs = st.executeQuery(sql)) {
-            while (rs.next()) {
-                users.add(mapUser(rs));
-            }
-        } catch (SQLException e) {
-            System.err.println("List users error: " + e.getMessage());
-        }
-        return users;
-    }
-
-    // Runs a query like "SELECT COUNT(*) ..." and returns the single number
-    private int queryInt(String sql) {
-        try (Statement st = conn.createStatement();
-                ResultSet rs = st.executeQuery(sql)) {
-            return rs.next() ? rs.getInt(1) : 0;
-        } catch (SQLException e) {
-            System.err.println("Count error: " + e.getMessage());
-            return 0;
-        }
-    }
-
-    // Counts for the admin statistics tab (name -> number)
-    public synchronized Map<String, Integer> getStats() {
-        Map<String, Integer> s = new LinkedHashMap<>();
-        s.put("users", queryInt("SELECT COUNT(*) FROM users"));
-        s.put("drivers", queryInt("SELECT COUNT(*) FROM users WHERE role = 'DRIVER'"));
-        s.put("passengers", queryInt("SELECT COUNT(*) FROM users WHERE role = 'PASSENGER'"));
-        s.put("banned", queryInt("SELECT COUNT(*) FROM users WHERE is_banned = 1"));
-        s.put("rides", queryInt("SELECT COUNT(*) FROM rides"));
-        s.put("acceptedSeats", queryInt("SELECT COUNT(*) FROM reservations WHERE status = 'ACCEPTED'"));
-        return s;
-    }
-
-    // Average petrol car: about 0.12 kg CO2 per km
-    private static final double CO2_KG_PER_KM = 0.12;
-    private static final double CAMPUS_LAT = 38.3878;
-    private static final double CAMPUS_LON = 27.0434;
-
-    // Every ACCEPTED seat = one car trip that did not happen
-    public synchronized double getCo2SavedKg() {
-        String sql = "SELECT r.origin_lat, r.origin_lon FROM reservations res "
-                + "JOIN rides r ON r.id = res.ride_id WHERE res.status = 'ACCEPTED'";
-        double totalKm = 0;
-        try (Statement st = conn.createStatement();
-                ResultSet rs = st.executeQuery(sql)) {
-            while (rs.next()) {
-                totalKm += distanceKm(rs.getDouble(1), rs.getDouble(2), CAMPUS_LAT, CAMPUS_LON);
-            }
-        } catch (SQLException e) {
-            System.err.println("CO2 error: " + e.getMessage());
-        }
-        return totalKm * CO2_KG_PER_KM;
-    }
-
     // Converts a ResultSet row into a User record
     private User mapUser(ResultSet rs) throws SQLException {
         return new User(
@@ -302,46 +230,36 @@ public class DatabaseManager {
                 rs.getInt("is_banned") == 1);
     }
 
-    // ======================= VEHICLE =======================
-
-    public synchronized boolean addVehicle(int driverId, String plate, String model, String color, int seatCount) {
-        String sql = "INSERT INTO vehicles (driver_id, plate, model, color, seat_count) VALUES (?, ?, ?, ?, ?)";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setInt(1, driverId);
-            ps.setString(2, plate);
-            ps.setString(3, model);
-            ps.setString(4, color);
-            ps.setInt(5, seatCount);
-            ps.executeUpdate();
-            return true;
-        } catch (SQLException e) {
-            System.err.println("Add vehicle error: " + e.getMessage());
-            return false;
+    // We don't store the plain password, only its SHA-256 hash
+    private static String hashPassword(String password) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] hash = md.digest(password.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         }
     }
 
-    // ======================= REQUEST / RIDE =======================
+    // Creates one demo admin account if it does not exist yet.
+    // Nobody can sign up as ADMIN, so the server creates this account itself.
+    private void seedAdminAccount() throws SQLException {
+        // users.student_no is a foreign key, so the school record must exist first
+        String schoolSql = "INSERT OR IGNORE INTO school_students (student_no, first_name, last_name, department) "
+                + "VALUES ('admin', 'System', 'Admin', 'IT Office')";
+        try (Statement st = conn.createStatement()) {
+            st.executeUpdate(schoolSql);
+        }
 
-    // Passenger says "take me to campus"; returns the new request id (-1 = error)
-    public synchronized int createRideRequest(int passengerId, String originName,
-            double lat, double lon, String wantedTime) {
-        String sql = "INSERT INTO ride_requests (passenger_id, origin_name, origin_lat, origin_lon, wanted_time) " +
-                "VALUES (?, ?, ?, ?, ?)";
-        try (PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
-            ps.setInt(1, passengerId);
-            ps.setString(2, originName);
-            ps.setDouble(3, lat);
-            ps.setDouble(4, lon);
-            ps.setString(5, wantedTime);
+        String userSql = "INSERT OR IGNORE INTO users (student_no, password_hash, first_name, last_name, role) "
+                + "VALUES ('admin', ?, 'System', 'Admin', 'ADMIN')";
+        try (PreparedStatement ps = conn.prepareStatement(userSql)) {
+            ps.setString(1, hashPassword("Admin123!"));
             ps.executeUpdate();
-            try (ResultSet keys = ps.getGeneratedKeys()) {
-                return keys.next() ? keys.getInt(1) : -1;
-            }
-        } catch (SQLException e) {
-            System.err.println("Ride request error: " + e.getMessage());
-            return -1;
         }
     }
+
+    // ======================= 2) RIDES =======================
 
     // Current local time in the same text format we store: "2026-12-20 08:30"
     // (text in this format sorts like time, so we can compare with > and <)
@@ -420,13 +338,25 @@ public class DatabaseManager {
     }
 
     public enum ReserveResult {
-        OK, FULL, TIME_CLASH, ERROR
+        OK, DEPARTED, FULL, TIME_CLASH, ERROR
     }
 
     // Locks one seat. Rule: a passenger can't hold two seats less than 1 hour apart
     public synchronized ReserveResult reserveRide(int rideId, int passengerId) {
         try {
             conn.setAutoCommit(false);
+
+            // 0) Has this ride already left? Then nobody can join it any more
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT 1 FROM rides WHERE id = ? AND departure_time > " + NOW_SQL)) {
+                ps.setInt(1, rideId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        conn.rollback();
+                        return ReserveResult.DEPARTED;
+                    }
+                }
+            }
 
             // 1) Does this passenger already have a seat less than 60 minutes away from
             // this ride?
@@ -483,6 +413,69 @@ public class DatabaseManager {
         }
     }
 
+    // Driver cancels one of their own upcoming rides.
+    // Returns the ids of the passengers who had a seat (to notify them),
+    // or null if this is not the driver's upcoming ride.
+    public synchronized List<Integer> cancelRide(int rideId, int driverId) {
+        try {
+            conn.setAutoCommit(false);
+
+            // 1) Is it this driver's ride, still planned and not left yet?
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT 1 FROM rides WHERE id = ? AND driver_id = ? AND status = 'PLANNED' "
+                            + "AND departure_time > " + NOW_SQL)) {
+                ps.setInt(1, rideId);
+                ps.setInt(2, driverId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        conn.rollback();
+                        return null;
+                    }
+                }
+            }
+
+            // 2) Who had a seat? (we tell them after cancelling)
+            List<Integer> passengers = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT passenger_id FROM reservations WHERE ride_id = ? AND status = 'ACCEPTED'")) {
+                ps.setInt(1, rideId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        passengers.add(rs.getInt("passenger_id"));
+                    }
+                }
+            }
+
+            // 3) Cancel the seats and the ride. We don't DELETE: old reports still point to
+            // this ride
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE reservations SET status = 'CANCELLED' WHERE ride_id = ? AND status = 'ACCEPTED'")) {
+                ps.setInt(1, rideId);
+                ps.executeUpdate();
+            }
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE rides SET status = 'CANCELLED' WHERE id = ?")) {
+                ps.setInt(1, rideId);
+                ps.executeUpdate();
+            }
+
+            conn.commit();
+            return passengers;
+        } catch (SQLException e) {
+            System.err.println("Cancel ride error: " + e.getMessage());
+            try {
+                conn.rollback();
+            } catch (SQLException ignored) {
+            }
+            return null;
+        } finally {
+            try {
+                conn.setAutoCommit(true);
+            } catch (SQLException ignored) {
+            }
+        }
+    }
+
     // Who is the driver of this ride? (-1 = ride not found)
     public synchronized int getRideDriverId(int rideId) {
         try (PreparedStatement ps = conn.prepareStatement("SELECT driver_id FROM rides WHERE id = ?")) {
@@ -504,11 +497,15 @@ public class DatabaseManager {
         String sql = "SELECT r.id, r.origin_name, r.departure_time, r.available_seats, r.total_cost, "
                 + "  (SELECT COUNT(*) FROM reservations res "
                 + "     WHERE res.ride_id = r.id AND res.status = 'ACCEPTED'), "
-                + "  (SELECT GROUP_CONCAT(u.first_name || ' ' || u.last_name, '/') FROM reservations res "
+                // each passenger as "id:First Last" so the driver can pick one to report
+                + "  (SELECT GROUP_CONCAT(u.id || ':' || u.first_name || ' ' || u.last_name, '/') FROM reservations res "
                 + "     JOIN users u ON u.id = res.passenger_id "
-                + "     WHERE res.ride_id = r.id AND res.status = 'ACCEPTED') "
+                + "     WHERE res.ride_id = r.id AND res.status = 'ACCEPTED'), "
+                + "  r.departure_time <= " + NOW_SQL + " AS done " // 1 = already left, 0 = upcoming
                 + "FROM rides r "
-                + "WHERE r.driver_id = ? AND r.status = 'PLANNED' AND r.departure_time > " + NOW_SQL + " "
+                // upcoming rides + rides of the last 7 days (so they can still be reported)
+                + "WHERE r.driver_id = ? AND r.status = 'PLANNED' "
+                + "  AND r.departure_time > strftime('%Y-%m-%d %H:%M', 'now', 'localtime', '-7 days') "
                 + "ORDER BY r.departure_time";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, driverId);
@@ -517,13 +514,274 @@ public class DatabaseManager {
                     String names = rs.getString(7); // null when there are no passengers
                     list.add(rs.getInt(1) + "," + rs.getString(2) + "," + rs.getString(3) + ","
                             + rs.getInt(4) + "," + rs.getInt(6) + "," + rs.getDouble(5) + ","
-                            + (names == null ? "-" : names));
+                            + (names == null ? "-" : names) + ","
+                            + (rs.getInt("done") == 1 ? "done" : "upcoming"));
                 }
             }
         } catch (SQLException e) {
             System.err.println("My rides error: " + e.getMessage());
         }
         return list;
+    }
+
+    // The passenger's upcoming seats, each as
+    // "rideId,origin,time,lat,lon,driverName"
+    public synchronized List<String> getMySeats(int passengerId) {
+        List<String> seats = new ArrayList<>();
+        String sql = "SELECT r.id, r.origin_name, r.departure_time, r.origin_lat, r.origin_lon, "
+                + "u.first_name, u.last_name, u.student_no, " // student_no = the driver's key in LOCATIONS
+                + "r.departure_time <= " + NOW_SQL + " AS done " // 1 = already left, 0 = upcoming
+                + "FROM reservations res "
+                + "JOIN rides r ON res.ride_id = r.id "
+                + "JOIN users u ON r.driver_id = u.id "
+                // upcoming seats + seats of the last 7 days (so they can still be reported)
+                + "WHERE res.passenger_id = ? AND res.status = 'ACCEPTED' AND r.status = 'PLANNED' "
+                + "  AND r.departure_time > strftime('%Y-%m-%d %H:%M', 'now', 'localtime', '-7 days') "
+                + "ORDER BY r.departure_time";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, passengerId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    int id = rs.getInt("id");
+                    String origin = rs.getString("origin_name");
+                    String time = rs.getString("departure_time");
+                    double lat = rs.getDouble("origin_lat");
+                    double lon = rs.getDouble("origin_lon");
+                    String driverName = rs.getString("first_name") + " " + rs.getString("last_name");
+
+                    String state = rs.getInt("done") == 1 ? "done" : "upcoming";
+                    seats.add(id + "," + origin + "," + time + "," + lat + "," + lon + "," + driverName + "," + state
+                            + "," + rs.getString("student_no"));
+                }
+            }
+        } catch (SQLException e) {
+            System.err.println("My seats error: " + e.getMessage());
+        }
+        return seats;
+    }
+
+    // ======================= 3) RIDE EXTRAS: REPORT AND CHAT
+    // =======================
+
+    // Did this passenger really have a seat on this ride?
+    public synchronized boolean hasSeatOn(int passengerId, int rideId) {
+        String sql = "SELECT 1 FROM reservations WHERE passenger_id = ? AND ride_id = ? AND status = 'ACCEPTED'";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, passengerId);
+            ps.setInt(2, rideId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        } catch (SQLException e) {
+            System.err.println("Seat check error: " + e.getMessage());
+            return false;
+        }
+    }
+
+    // Has this person already reported this person for this ride? (one report each)
+    public synchronized boolean hasReported(int reporterId, int reportedId, int rideId) {
+        String sql = "SELECT 1 FROM complaints WHERE reporter_id = ? AND reported_id = ? AND ride_id = ?";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, reporterId);
+            ps.setInt(2, reportedId);
+            ps.setInt(3, rideId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        } catch (SQLException e) {
+            System.err.println("Report check error: " + e.getMessage());
+            return true; // on error, don't allow a duplicate
+        }
+    }
+
+    public synchronized boolean createComplaint(int reporterId, int reportedId, Integer rideId, String reason) {
+        String sql = "INSERT INTO complaints (reporter_id, reported_id, ride_id, reason) VALUES (?, ?, ?, ?)";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, reporterId);
+            ps.setInt(2, reportedId);
+            if (rideId == null)
+                ps.setNull(3, java.sql.Types.INTEGER);
+            else
+                ps.setInt(3, rideId);
+            ps.setString(4, reason);
+            ps.executeUpdate();
+            return true;
+        } catch (SQLException e) {
+            System.err.println("Complaint error: " + e.getMessage());
+            return false;
+        }
+    }
+
+    // Saves one chat message of a ride
+    public synchronized boolean saveMessage(int rideId, int senderId, String content) {
+        String sql = "INSERT INTO messages (ride_id, sender_id, content) VALUES (?, ?, ?)";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, rideId);
+            ps.setInt(2, senderId);
+            ps.setString(3, content);
+            ps.executeUpdate();
+            return true;
+        } catch (SQLException e) {
+            System.err.println("Chat error: " + e.getMessage());
+            return false;
+        }
+    }
+
+    // Ids of passengers who hold a seat on this ride
+    public synchronized List<Integer> getPassengerIds(int rideId) {
+        List<Integer> ids = new ArrayList<>();
+        String sql = "SELECT passenger_id FROM reservations WHERE ride_id = ? AND status = 'ACCEPTED'";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, rideId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    ids.add(rs.getInt("passenger_id"));
+                }
+            }
+        } catch (SQLException e) {
+            System.err.println("Passenger ids error: " + e.getMessage());
+        }
+        return ids;
+    }
+
+    // ======================= 4) ADMIN =======================
+
+    public synchronized void setBanned(int userId, boolean banned) {
+        String sql = "UPDATE users SET is_banned = ? WHERE id = ?";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, banned ? 1 : 0);
+            ps.setInt(2, userId);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            System.err.println("Ban error: " + e.getMessage());
+        }
+    }
+
+    // Returns every user (for the admin panel), newest first
+    public synchronized List<User> listUsers() {
+        List<User> users = new ArrayList<>();
+        String sql = "SELECT * FROM users ORDER BY id DESC";
+        try (Statement st = conn.createStatement();
+                ResultSet rs = st.executeQuery(sql)) {
+            while (rs.next()) {
+                users.add(mapUser(rs));
+            }
+        } catch (SQLException e) {
+            System.err.println("List users error: " + e.getMessage());
+        }
+        return users;
+    }
+
+    // Runs a query like "SELECT COUNT(*) ..." and returns the single number
+    private int queryInt(String sql) {
+        try (Statement st = conn.createStatement();
+                ResultSet rs = st.executeQuery(sql)) {
+            return rs.next() ? rs.getInt(1) : 0;
+        } catch (SQLException e) {
+            System.err.println("Count error: " + e.getMessage());
+            return 0;
+        }
+    }
+
+    // Counts for the admin statistics tab (name -> number)
+    public synchronized Map<String, Integer> getStats() {
+        Map<String, Integer> s = new LinkedHashMap<>();
+        s.put("users", queryInt("SELECT COUNT(*) FROM users"));
+        s.put("drivers", queryInt("SELECT COUNT(*) FROM users WHERE role = 'DRIVER'"));
+        s.put("passengers", queryInt("SELECT COUNT(*) FROM users WHERE role = 'PASSENGER'"));
+        s.put("banned", queryInt("SELECT COUNT(*) FROM users WHERE is_banned = 1"));
+        s.put("rides", queryInt("SELECT COUNT(*) FROM rides"));
+        s.put("acceptedSeats", queryInt("SELECT COUNT(*) FROM reservations WHERE status = 'ACCEPTED'"));
+        return s;
+    }
+
+    // Average petrol car: about 0.12 kg CO2 per km
+    private static final double CO2_KG_PER_KM = 0.12;
+    private static final double CAMPUS_LAT = 38.3878;
+    private static final double CAMPUS_LON = 27.0434;
+
+    // Every ACCEPTED seat = one car trip that did not happen
+    public synchronized double getCo2SavedKg() {
+        String sql = "SELECT r.origin_lat, r.origin_lon FROM reservations res "
+                + "JOIN rides r ON r.id = res.ride_id WHERE res.status = 'ACCEPTED'";
+        double totalKm = 0;
+        try (Statement st = conn.createStatement();
+                ResultSet rs = st.executeQuery(sql)) {
+            while (rs.next()) {
+                totalKm += distanceKm(rs.getDouble(1), rs.getDouble(2), CAMPUS_LAT, CAMPUS_LON);
+            }
+        } catch (SQLException e) {
+            System.err.println("CO2 error: " + e.getMessage());
+        }
+        return totalKm * CO2_KG_PER_KM;
+    }
+
+    // Straight-line distance between two GPS points in km (Haversine formula)
+    private static double distanceKm(double lat1, double lon1, double lat2, double lon2) {
+        final double EARTH_RADIUS_KM = 6371.0;
+        double dLat = Math.toRadians(lat2 - lat1);
+        double dLon = Math.toRadians(lon2 - lon1);
+        double a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+                + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2))
+                        * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+        return EARTH_RADIUS_KM * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    // ======================= 5) LIVE MAP =======================
+
+    public synchronized void saveDriverLocation(String driverId, DriverLocation location) {
+        String sql = "INSERT OR REPLACE INTO driver_locations " +
+                "(driver_id, latitude, longitude, updated_at) " +
+                "VALUES (?, ?, ?, datetime('now', 'localtime'))";
+
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, driverId);
+            ps.setDouble(2, location.getLatitude());
+            ps.setDouble(3, location.getLongitude());
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            System.err.println("Save location error: " + e.getMessage());
+        }
+    }
+
+    // ======================= 6) NOT USED YET (old invite flow, kept for later)
+    // =======================
+
+    public synchronized boolean addVehicle(int driverId, String plate, String model, String color, int seatCount) {
+        String sql = "INSERT INTO vehicles (driver_id, plate, model, color, seat_count) VALUES (?, ?, ?, ?, ?)";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, driverId);
+            ps.setString(2, plate);
+            ps.setString(3, model);
+            ps.setString(4, color);
+            ps.setInt(5, seatCount);
+            ps.executeUpdate();
+            return true;
+        } catch (SQLException e) {
+            System.err.println("Add vehicle error: " + e.getMessage());
+            return false;
+        }
+    }
+
+    // Passenger says "take me to campus"; returns the new request id (-1 = error)
+    public synchronized int createRideRequest(int passengerId, String originName,
+            double lat, double lon, String wantedTime) {
+        String sql = "INSERT INTO ride_requests (passenger_id, origin_name, origin_lat, origin_lon, wanted_time) " +
+                "VALUES (?, ?, ?, ?, ?)";
+        try (PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+            ps.setInt(1, passengerId);
+            ps.setString(2, originName);
+            ps.setDouble(3, lat);
+            ps.setDouble(4, lon);
+            ps.setString(5, wantedTime);
+            ps.executeUpdate();
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                return keys.next() ? keys.getInt(1) : -1;
+            }
+        } catch (SQLException e) {
+            System.err.println("Ride request error: " + e.getMessage());
+            return -1;
+        }
     }
 
     // Driver invites a nearby passenger
@@ -605,85 +863,6 @@ public class DatabaseManager {
                 conn.setAutoCommit(true);
             } catch (SQLException ignored) {
             }
-        }
-    }
-
-    // ======================= COMPLAINT =======================
-
-    public synchronized boolean createComplaint(int reporterId, int reportedId, Integer rideId, String reason) {
-        String sql = "INSERT INTO complaints (reporter_id, reported_id, ride_id, reason) VALUES (?, ?, ?, ?)";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setInt(1, reporterId);
-            ps.setInt(2, reportedId);
-            if (rideId == null)
-                ps.setNull(3, java.sql.Types.INTEGER);
-            else
-                ps.setInt(3, rideId);
-            ps.setString(4, reason);
-            ps.executeUpdate();
-            return true;
-        } catch (SQLException e) {
-            System.err.println("Complaint error: " + e.getMessage());
-            return false;
-        }
-    }
-
-    // ======================= LOCATION (unchanged) =======================
-
-    public synchronized void saveDriverLocation(String driverId, DriverLocation location) {
-        String sql = "INSERT OR REPLACE INTO driver_locations " +
-                "(driver_id, latitude, longitude, updated_at) " +
-                "VALUES (?, ?, ?, datetime('now', 'localtime'))";
-
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, driverId);
-            ps.setDouble(2, location.getLatitude());
-            ps.setDouble(3, location.getLongitude());
-            ps.executeUpdate();
-        } catch (SQLException e) {
-            System.err.println("Save location error: " + e.getMessage());
-        }
-    }
-
-    // ======================= HELPERS =======================
-
-    // Creates one demo admin account if it does not exist yet.
-    // Nobody can sign up as ADMIN, so the server creates this account itself.
-    private void seedAdminAccount() throws SQLException {
-        // users.student_no is a foreign key, so the school record must exist first
-        String schoolSql = "INSERT OR IGNORE INTO school_students (student_no, first_name, last_name, department) "
-                + "VALUES ('admin', 'System', 'Admin', 'IT Office')";
-        try (Statement st = conn.createStatement()) {
-            st.executeUpdate(schoolSql);
-        }
-
-        String userSql = "INSERT OR IGNORE INTO users (student_no, password_hash, first_name, last_name, role) "
-                + "VALUES ('admin', ?, 'System', 'Admin', 'ADMIN')";
-        try (PreparedStatement ps = conn.prepareStatement(userSql)) {
-            ps.setString(1, hashPassword("Admin123!"));
-            ps.executeUpdate();
-        }
-    }
-
-    // Straight-line distance between two GPS points in km (Haversine formula)
-    private static double distanceKm(double lat1, double lon1, double lat2, double lon2) {
-        final double EARTH_RADIUS_KM = 6371.0;
-        double dLat = Math.toRadians(lat2 - lat1);
-        double dLon = Math.toRadians(lon2 - lon1);
-        double a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
-                + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2))
-                        * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-        return EARTH_RADIUS_KM * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    }
-
-    // We don't store the plain password, only its SHA-256 hash
-    private static String hashPassword(String password) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] hash = md.digest(password.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(hash);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
         }
     }
 }

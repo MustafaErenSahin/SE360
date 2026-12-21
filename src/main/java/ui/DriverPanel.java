@@ -30,8 +30,12 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import javax.swing.BorderFactory;
@@ -41,12 +45,14 @@ import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JList;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JSpinner;
 import javax.swing.SpinnerDateModel;
 import javax.swing.SpinnerNumberModel;
 import javax.swing.SwingUtilities;
+import javax.swing.Timer;
 import javax.swing.event.MouseInputListener;
 import javax.swing.plaf.basic.BasicButtonUI;
 
@@ -107,7 +113,10 @@ public class DriverPanel extends JPanel {
 
     // ---- "New ride" form ----
     private final JComboBox<String> districtBox = new JComboBox<>(DISTRICTS.keySet().toArray(new String[0]));
-    private final JComboBox<String> dayBox = new JComboBox<>(new String[] { "Today", "Tomorrow" });
+    // How many days ahead a ride can be posted (the server checks the same limit)
+    private static final int MAX_DAYS_AHEAD = 7;
+    private final DatePickerButton datePicker = new DatePickerButton(
+            LocalDate.now(), LocalDate.now(), LocalDate.now().plusDays(MAX_DAYS_AHEAD));
     private final JSpinner timeSpinner = new JSpinner(new SpinnerDateModel());
     private final JSpinner seatsSpinner = new JSpinner(new SpinnerNumberModel(3, 1, 4, 1));
     private final JSpinner costSpinner = new JSpinner(new SpinnerNumberModel(100, 0, 5000, 10));
@@ -117,6 +126,15 @@ public class DriverPanel extends JPanel {
 
     // ---- "My rides" list ----
     private final DefaultListModel<String> myRidesModel = new DefaultListModel<>();
+    private final JList<String> myRidesList = new JList<>(myRidesModel);
+    private final List<String> myRidesData = new ArrayList<>(); // raw server lines, same order as the list
+    private final Map<Integer, ChatWindow> chats = new HashMap<>(); // one chat window per ride
+    // Ask the server for fresh data every 30 s (so rides that already left get
+    // marked "Done")
+    private final Timer refreshTimer = new Timer(30_000, e -> {
+        if (this.connected && this.out != null)
+            this.out.println("MY_RIDES");
+    });
 
     // ---- Connection ----
     private final LaptopLocationService locationService = new LaptopLocationService();
@@ -226,8 +244,7 @@ public class DriverPanel extends JPanel {
         timeSpinner.setValue(start);
         // Late at night "one hour from now" is already tomorrow
         LocalDate startDay = start.toInstant().atZone(ZoneId.systemDefault()).toLocalDate();
-        if (startDay.isAfter(LocalDate.now()))
-            dayBox.setSelectedIndex(1);
+        datePicker.setDate(startDay);
 
         styleButton(postRideButton);
         postRideButton.setEnabled(false); // enabled once connected
@@ -242,7 +259,7 @@ public class DriverPanel extends JPanel {
         int row = 0;
         addRow(form, row++, "From", districtBox);
         addFull(form, row++, hint);
-        addRow(form, row++, "Day", dayBox);
+        addRow(form, row++, "Date", datePicker);
         addRow(form, row++, "Time", timeSpinner);
         addRow(form, row++, "Seats", seatsSpinner);
         addRow(form, row++, "Total cost (TL)", costSpinner);
@@ -251,12 +268,83 @@ public class DriverPanel extends JPanel {
         return form;
     }
 
-    private JScrollPane buildMyRidesList() {
-        JList<String> list = new JList<>(myRidesModel);
-        list.setFixedCellHeight(-1); // each row can be as tall as its text
-        JScrollPane scroll = new JScrollPane(list);
+    private JPanel buildMyRidesList() {
+        myRidesList.setFixedCellHeight(-1); // each row can be as tall as its text
+        JScrollPane scroll = new JScrollPane(myRidesList);
         scroll.setBorder(BorderFactory.createTitledBorder("My rides"));
-        return scroll;
+
+        JButton reportBtn = new JButton("Report a passenger");
+        reportBtn.addActionListener(e -> reportPassenger());
+
+        // Chat: open the chat window of the selected ride
+        JButton chatBtn = new JButton("Chat");
+        chatBtn.addActionListener(e -> {
+            int i = myRidesList.getSelectedIndex();
+            if (out == null || i < 0 || i >= myRidesData.size()) {
+                showRideMessage("Select a ride first", ERROR);
+                return;
+            }
+            String[] f = myRidesData.get(i).split(",", -1);
+            int rideId = Integer.parseInt(f[0]);
+            chatFor(rideId, f[1] + " " + f[2]).setVisible(true);
+        });
+
+        JPanel buttons = new JPanel(new java.awt.GridLayout(1, 2, 5, 0));
+        buttons.add(chatBtn);
+        buttons.add(reportBtn);
+
+        JPanel panel = new JPanel(new BorderLayout());
+        panel.add(scroll, BorderLayout.CENTER);
+        panel.add(buttons, BorderLayout.SOUTH);
+        return panel;
+    }
+
+    // "Konak 2026-12-21 10:30" for a ride in My rides, or "Ride 14" if not found
+    private String rideTitle(int rideId) {
+        for (String entry : myRidesData) {
+            String[] f = entry.split(",", -1);
+            if (f[0].equals(String.valueOf(rideId)))
+                return f[1] + " " + f[2];
+        }
+        return "Ride " + rideId;
+    }
+
+    // Returns the chat window of this ride, creates it the first time
+    private ChatWindow chatFor(int rideId, String title) {
+        ChatWindow w = chats.get(rideId);
+        if (w == null) {
+            w = new ChatWindow(rideId, title, out);
+            chats.put(rideId, w);
+        }
+        return w;
+    }
+
+    // Driver picks a ride, then one of its passengers, then writes a reason
+    private void reportPassenger() {
+        int i = myRidesList.getSelectedIndex();
+        if (out == null || i < 0 || i >= myRidesData.size()) {
+            showRideMessage("Select a ride first", ERROR);
+            return;
+        }
+        String[] f = myRidesData.get(i).split(",", -1);
+        // f[0]=rideId ... f[6]=passengers as "id:name/id:name" (or "-")
+        if ("-".equals(f[6])) {
+            showRideMessage("This ride has no passengers", ERROR);
+            return;
+        }
+        String[] passengers = f[6].split("/");
+        String choice = (String) JOptionPane.showInputDialog(this, "Which passenger?", "Report",
+                JOptionPane.PLAIN_MESSAGE, null, passengers, passengers[0]);
+        if (choice == null)
+            return; // Cancel
+        String passengerId = choice.split(":")[0];
+
+        String reason = JOptionPane.showInputDialog(this, "What went wrong?");
+        if (reason == null || reason.isBlank())
+            return;
+        reason = reason.replace("|", " "); // "|" would break our protocol
+        // REPORT|rideId|reportedUserId|reason
+        out.println("REPORT|" + f[0] + "|" + passengerId + "|" + reason);
     }
 
     // One "label | field" row in the form
@@ -337,8 +425,8 @@ public class DriverPanel extends JPanel {
         if (!connected || out == null)
             return;
 
-        // Day box + time spinner -> one LocalDateTime
-        LocalDate day = dayBox.getSelectedIndex() == 0 ? LocalDate.now() : LocalDate.now().plusDays(1);
+        // Date picker + time spinner -> one LocalDateTime
+        LocalDate day = datePicker.getDate();
         Date picked = (Date) timeSpinner.getValue();
         LocalTime time = picked.toInstant().atZone(ZoneId.systemDefault()).toLocalTime().withSecond(0).withNano(0);
         LocalDateTime departure = LocalDateTime.of(day, time);
@@ -421,6 +509,7 @@ public class DriverPanel extends JPanel {
         SwingUtilities.invokeLater(() -> {
             if (line.startsWith("AUTH_OK")) {
                 out.println("MY_RIDES"); // logged in: load my rides
+                refreshTimer.start();
             } else if ("RIDE_OK".equals(line)) {
                 postRideButton.setEnabled(connected);
                 showRideMessage("Ride posted", SUCCESS);
@@ -431,17 +520,44 @@ public class DriverPanel extends JPanel {
                 showRideMessage(f.length == 2 ? f[1] : "Ride failed", ERROR);
             } else if (line.startsWith("MY_RIDES|")) {
                 // MY_RIDES|id,origin,time,free,taken,cost,names;...
+                int selected = myRidesList.getSelectedIndex(); // keep the selection after a refresh
                 myRidesModel.clear();
+                myRidesData.clear();
                 for (String entry : line.substring("MY_RIDES|".length()).split(";")) {
-                    if (!entry.isBlank())
+                    if (!entry.isBlank()) {
+                        myRidesData.add(entry);
                         myRidesModel.addElement(formatRide(entry));
+                    }
                 }
+                if (selected >= 0 && selected < myRidesModel.size())
+                    myRidesList.setSelectedIndex(selected);
+            } else if ("REPORT_OK".equals(line)) {
+                showRideMessage("Report sent to admin", SUCCESS);
+            } else if (line.startsWith("REPORT_FAIL")) {
+                String[] f = line.split("\\|", 2); // REPORT_FAIL|reason
+                showRideMessage(f.length == 2 ? f[1] : "Report failed", ERROR);
             } else if (line.startsWith("NEW_PASSENGER|")) {
                 // NEW_PASSENGER|rideId,name,phone (pushed by the server)
                 String[] f = line.substring("NEW_PASSENGER|".length()).split(",");
                 Toolkit.getDefaultToolkit().beep();
                 showRideMessage("New passenger: " + (f.length > 1 ? f[1] : "?"), SUCCESS);
                 out.println("MY_RIDES"); // refresh seats and names
+            } else if (line.startsWith("CHAT|")) {
+                // CHAT|rideId|senderName|text (limit 4: the text may contain "|")
+                String[] p = line.split("\\|", 4);
+                if (p.length == 4) {
+                    int rideId = Integer.parseInt(p[1]);
+                    ChatWindow w = chatFor(rideId, rideTitle(rideId));
+                    w.addMessage(p[2], p[3]);
+                    if (!w.isActive()) { // the driver is looking somewhere else
+                        Toolkit.getDefaultToolkit().beep();
+                        showRideMessage("New message from " + p[2], SUCCESS);
+                    }
+                    w.setVisible(true); // pop up when a message arrives
+                    w.toFront();
+                }
+            } else if (line.startsWith("CHAT_FAIL")) {
+                showRideMessage("You are not on this ride", ERROR);
             }
         });
     }
@@ -456,14 +572,31 @@ public class DriverPanel extends JPanel {
         String when = f[2];
         try {
             LocalDateTime t = LocalDateTime.parse(f[2], TIME_FORMAT);
-            String day = t.toLocalDate().equals(LocalDate.now()) ? "Today" : "Tomorrow";
+            LocalDate d = t.toLocalDate();
+            String day;
+            if (d.equals(LocalDate.now()))
+                day = "Today";
+            else if (d.equals(LocalDate.now().plusDays(1)))
+                day = "Tomorrow";
+            else
+                day = d.format(DateTimeFormatter.ofPattern("dd MMM, EEE", Locale.ENGLISH)); // "24 Dec, Thu"
             when = day + " " + t.toLocalTime();
         } catch (Exception ignored) {
         }
 
         int free = Integer.parseInt(f[3]);
         int taken = Integer.parseInt(f[4]);
-        String names = "-".equals(f[6]) ? "No passengers yet" : f[6].replace("/", ", ");
+        // "5:Mehmet Kaya/6:Zeynep Demir" -> "Mehmet Kaya, Zeynep Demir" (ids are only
+        // for reporting)
+        String names = "No passengers yet";
+        if (!"-".equals(f[6])) {
+            List<String> list = new ArrayList<>();
+            for (String p : f[6].split("/"))
+                list.add(p.substring(p.indexOf(':') + 1));
+            names = String.join(", ", list);
+        }
+        if (f.length > 7 && "done".equals(f[7]))
+            when = "<font color='#6c757d'>Done · " + when + "</font>";
 
         return "<html><div style='padding:4px'>"
                 + "<b>" + f[1] + "</b> &nbsp;" + when + "<br>"

@@ -11,31 +11,39 @@ import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
-import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 import db.DatabaseManager.SignupResult;
 
 public class ClientHandler implements Runnable {
 
+    // ==================== Fields ====================
+
+    private static final int MAX_DAYS_AHEAD = 7;
+    private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+
     private final Socket clientSocket;
     private final TransportServer server;
-    private User user; // set after a successful AUTH; null = not logged in on this connection
-    private String driverId;
-    private String passengerId;
-    private boolean watchingAsAdmin; // true after a successful ADMIN_WATCH
     private PrintWriter out;
 
-    private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+    private User user; // set after a successful AUTH; null = not logged in
+    private String driverId; // set by REGISTER_DRIVER (live location)
+    private String passengerId; // set by REGISTER_PASSENGER (receives LOCATIONS)
+    private boolean watchingAsAdmin; // true after a successful ADMIN_WATCH
 
     public ClientHandler(Socket clientSocket, TransportServer server) {
         this.clientSocket = clientSocket;
         this.server = server;
     }
 
+    // ==================== Connection ====================
+
+    // Reads lines until the client disconnects, then cleans up
     @Override
     public void run() {
         try (BufferedReader in = new BufferedReader(
@@ -52,27 +60,32 @@ public class ClientHandler implements Runnable {
         } catch (Exception ex) {
             System.out.println("Client connection lost: " + ex.getMessage());
         } finally {
-            if (user != null) {
-                server.userOffline(user.id(), this);
+            cleanUp();
+        }
+    }
+
+    // Removes this client from every list on the server and closes the socket
+    private void cleanUp() {
+        if (user != null) {
+            server.userOffline(user.id(), this);
+        }
+        if (driverId != null) {
+            System.out.println("Driver left: " + driverId);
+            server.removeDriver(driverId, this);
+        }
+        if (passengerId != null) {
+            System.out.println("Passenger left: " + passengerId);
+            server.removePassenger(this);
+        }
+        if (watchingAsAdmin) {
+            System.out.println("Admin stopped watching");
+            server.removeAdmin(this);
+        }
+        try {
+            if (!clientSocket.isClosed()) {
+                clientSocket.close();
             }
-            if (driverId != null) {
-                System.out.println("Driver left: " + driverId);
-                server.removeDriver(driverId, this);
-            }
-            if (passengerId != null) {
-                System.out.println("Passenger left: " + passengerId);
-                server.removePassenger(this);
-            }
-            if (watchingAsAdmin) {
-                System.out.println("Admin stopped watching");
-                server.removeAdmin(this);
-            }
-            try {
-                if (!clientSocket.isClosed()) {
-                    clientSocket.close();
-                }
-            } catch (Exception ignored) {
-            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -89,124 +102,43 @@ public class ClientHandler implements Runnable {
         return user != null && user.role() == UserRole.ADMIN;
     }
 
+    // ==================== Command router ====================
+
+    // Looks at the first part of the line and calls the right method
     private void handleMessage(String message) {
         String[] parts = message.split("\\|");
         if (parts.length == 0) {
             return;
         }
-        if ("LOGIN".equals(parts[0])) {
-            handleLogin(message);
-        } else if ("SIGNUP".equals(parts[0])) {
-            handleSignup(message);
-        } else if ("AUTH".equals(parts[0])) {
-            handleAuth(parts);
-        } else if ("CREATE_RIDE".equals(parts[0])) {
-            handleCreateRide(message);
-        } else if ("LIST_RIDES".equals(parts[0])) {
-            // -1 = not logged in, so nothing is marked [RESERVED]
-            int me = (user == null) ? -1 : user.id();
-            send("RIDES|" + String.join(";", server.getOpenRides(me)));
-        } else if ("RESERVE".equals(parts[0])) {
-            handleReserve(parts);
-        } else if ("MY_RIDES".equals(parts[0])) {
-            // MY_RIDES|id,origin,time,free,taken,cost,names;id,origin,...
-            if (user == null || user.role() != UserRole.DRIVER) {
-                send("ERROR|Drivers only");
-                return;
-            }
-            send("MY_RIDES|" + String.join(";", server.getRidesOfDriver(user.id())));
-        }
-
-        else if ("ADMIN_WATCH".equals(parts[0])) {
-            // Only a logged-in ADMIN may watch the live map
-            if (!isAdmin()) {
-                send("ERROR|Only admins can watch");
-                return;
-            }
-            watchingAsAdmin = true;
-            server.addAdmin(this);
-        } else if ("ADMIN_USERS".equals(parts[0])) {
-            if (!isAdmin()) {
-                send("ERROR|Admins only");
-                return;
-            }
-            // USERS|id,studentNo,name,role,banned;...
-            StringBuilder sb = new StringBuilder("USERS|");
-            for (User u : server.listUsers()) {
-                sb.append(u.id()).append(',')
-                        .append(u.studentNo()).append(',')
-                        .append(u.fullName()).append(',')
-                        .append(u.role()).append(',')
-                        .append(u.banned()).append(';');
-            }
-            send(sb.toString());
-        } else if ("ADMIN_BAN".equals(parts[0]) && parts.length == 3) {
-            if (!isAdmin()) {
-                send("ERROR|Admins only");
-                return;
-            }
-            try {
-                int targetId = Integer.parseInt(parts[1].trim());
-                boolean banned = Boolean.parseBoolean(parts[2].trim());
-                if (targetId == user.id()) {
-                    send("ERROR|You cannot ban yourself");
-                    return;
-                }
-                server.setUserBanned(targetId, banned);
-                send("BAN_OK|" + targetId + "|" + banned);
-                System.out.println("Admin set banned=" + banned + " for user " + targetId);
-            } catch (NumberFormatException ex) {
-                send("ERROR|Invalid user id");
-            }
-        } else if ("ADMIN_STATS".equals(parts[0])) {
-            if (!isAdmin()) {
-                send("ERROR|Admins only");
-                return;
-            }
-            send(server.buildStatsMessage());
-        }
-
-        else if ("REGISTER_DRIVER".equals(parts[0]) && parts.length >= 2) {
-            String id = parts[1].trim();
-            if (driverId != null || id.isEmpty()) {
-                send("ERROR|Already registered or empty id");
-                return;
-            }
-            if (!server.registerDriver(id, this)) {
-                System.out.println("Rejected, id already connected: " + id);
-                send("ERROR|This driver id is already connected: " + id);
-                return;
-            }
-            driverId = id;
-            send("REGISTER_OK|" + id);
-            System.out.println("Driver connected: " + driverId);
-
-        } else if ("REGISTER_PASSENGER".equals(parts[0]) && parts.length >= 2) {
-            passengerId = parts[1].trim();
-            System.out.println("Passenger connected: " + passengerId);
-            server.addPassenger(this);
-
-        } else if ("DRIVER_LOC".equals(parts[0]) && parts.length >= 4) {
-            String id = parts[1].trim();
-            if (!id.equals(driverId)) {
-                System.out.println("Rejected, unregistered driver id: " + id);
-                return;
-            }
-            try {
-                double lat = Double.parseDouble(parts[2].trim());
-                double lon = Double.parseDouble(parts[3].trim());
-                server.updateDriverLocation(id, new DriverLocation(lat, lon));
-            } catch (NumberFormatException ex) {
-                System.out.println("Invalid location: " + message);
-            }
-        } else if ("STOP_LOC".equals(parts[0])) {
-            // Driver pressed "Stop Sharing"
-            if (driverId != null) {
-                server.clearDriverLocation(driverId);
-                System.out.println("Driver stopped sharing: " + driverId);
-            }
+        switch (parts[0]) {
+            // 1) Account
+            case "LOGIN" -> handleLogin(message);
+            case "SIGNUP" -> handleSignup(message);
+            case "AUTH" -> handleAuth(parts);
+            // 2) Rides
+            case "CREATE_RIDE" -> handleCreateRide(message);
+            case "LIST_RIDES" -> handleListRides();
+            case "RESERVE" -> handleReserve(parts);
+            case "MY_RIDES" -> handleMyRides();
+            case "MY_SEATS" -> handleMySeats();
+            // 3) Ride extras
+            case "REPORT" -> handleReport(message);
+            case "CHAT" -> handleChat(message);
+            // 4) Admin
+            case "ADMIN_WATCH" -> handleAdminWatch();
+            case "ADMIN_USERS" -> handleAdminUsers();
+            case "ADMIN_BAN" -> handleAdminBan(parts);
+            case "ADMIN_STATS" -> handleAdminStats();
+            // 5) Live map
+            case "REGISTER_DRIVER" -> handleRegisterDriver(parts);
+            case "REGISTER_PASSENGER" -> handleRegisterPassenger(parts);
+            case "DRIVER_LOC" -> handleDriverLocation(parts, message);
+            case "STOP_LOC" -> handleStopLocation();
+            default -> System.out.println("Unknown command: " + parts[0]);
         }
     }
+
+    // ==================== 1) Account ====================
 
     // LOGIN|studentNo|password
     private void handleLogin(String message) {
@@ -293,6 +225,8 @@ public class ClientHandler implements Runnable {
         System.out.println("Authenticated: " + u.fullName());
     }
 
+    // ==================== 2) Rides ====================
+
     // CREATE_RIDE|originName|lat|lon|departureTime|seats|totalCost
     // departureTime looks like "2026-12-20 08:30"
     private void handleCreateRide(String message) {
@@ -312,7 +246,8 @@ public class ClientHandler implements Runnable {
             return;
         }
 
-        // Date + time check: must be in the future, and only today or tomorrow
+        // Date + time check: must be in the future, and at most MAX_DAYS_AHEAD days
+        // ahead
         LocalDateTime departure;
         try {
             departure = LocalDateTime.parse(p[4].trim(), TIME_FORMAT);
@@ -324,7 +259,7 @@ public class ClientHandler implements Runnable {
             send("RIDE_FAIL|Departure time is in the past");
             return;
         }
-        if (departure.toLocalDate().isAfter(LocalDate.now().plusDays(1))) {
+        if (departure.toLocalDate().isAfter(LocalDate.now().plusDays(MAX_DAYS_AHEAD))) {
             send("RIDE_FAIL|You can post rides only for today or tomorrow");
             return;
         }
@@ -357,6 +292,13 @@ public class ClientHandler implements Runnable {
         }
     }
 
+    // LIST_RIDES -> RIDES|ride;ride;...
+    private void handleListRides() {
+        // -1 = not logged in, so nothing is marked [RESERVED]
+        int me = (user == null) ? -1 : user.id();
+        send("RIDES|" + String.join(";", server.getOpenRides(me)));
+    }
+
     // RESERVE|rideId (passengers only)
     private void handleReserve(String[] parts) {
         if (user == null || user.role() != UserRole.PASSENGER) {
@@ -379,9 +321,242 @@ public class ClientHandler implements Runnable {
                 send("RESERVE_OK");
                 System.out.println(user.fullName() + " reserved a seat on ride #" + rideId);
             }
+            case DEPARTED -> send("RESERVE_FAIL|This ride has already left");
             case FULL -> send("RESERVE_FAIL|No free seat left");
             case TIME_CLASH -> send("RESERVE_FAIL|You already have a seat within 1 hour of this ride");
             case ERROR -> send("RESERVE_FAIL|Database error");
+        }
+    }
+
+    // MY_RIDES -> MY_RIDES|id,origin,time,free,taken,cost,names;... (drivers only)
+    private void handleMyRides() {
+        if (user == null || user.role() != UserRole.DRIVER) {
+            send("ERROR|Drivers only");
+            return;
+        }
+        send("MY_RIDES|" + String.join(";", server.getRidesOfDriver(user.id())));
+    }
+
+    // MY_SEATS -> MY_SEATS|seat;seat;... (passengers only)
+    private void handleMySeats() {
+        if (user == null || user.role() != UserRole.PASSENGER) {
+            send("ERROR|Passengers only");
+            return;
+        }
+        send("MY_SEATS|" + String.join(";", server.getMySeats(user.id())));
+    }
+
+    // ==================== 3) Ride extras: report and chat ====================
+
+    // REPORT|rideId|reportedUserId|reason
+    // Passenger: reportedUserId is ignored, the ride's driver is reported.
+    // Driver: reports one of the passengers of their own ride.
+    private void handleReport(String message) {
+        String[] p = message.split("\\|", 4); // reason is the last part
+        if (user == null) {
+            send("REPORT_FAIL|Log in first");
+            return;
+        }
+        if (p.length != 4 || p[3].isBlank()) {
+            send("REPORT_FAIL|Write a reason");
+            return;
+        }
+        int rideId;
+        int reportedId;
+        try {
+            rideId = Integer.parseInt(p[1].trim());
+            reportedId = Integer.parseInt(p[2].trim());
+        } catch (NumberFormatException ex) {
+            send("REPORT_FAIL|Invalid request");
+            return;
+        }
+
+        int driverId = server.getRideDriverId(rideId);
+        if (user.role() == UserRole.PASSENGER) {
+            // passengers can only report the driver of a ride they were on
+            if (!server.hasSeatOn(user.id(), rideId)) {
+                send("REPORT_FAIL|You were not on this ride");
+                return;
+            }
+            reportedId = driverId;
+        } else if (user.role() == UserRole.DRIVER) {
+            // drivers can only report a passenger of their own ride
+            if (driverId != user.id() || !server.hasSeatOn(reportedId, rideId)) {
+                send("REPORT_FAIL|This passenger was not on your ride");
+                return;
+            }
+        } else {
+            send("REPORT_FAIL|Only drivers and passengers can report");
+            return;
+        }
+
+        // one report per person, per ride
+        if (server.hasReported(user.id(), reportedId, rideId)) {
+            send("REPORT_FAIL|You already reported this ride");
+            return;
+        }
+        if (server.createComplaint(user.id(), reportedId, rideId, p[3].trim())) {
+            send("REPORT_OK");
+            System.out.println("Report: user " + user.id() + " -> user " + reportedId + " (ride #" + rideId + ")");
+        } else {
+            send("REPORT_FAIL|Could not save");
+        }
+    }
+
+    // CHAT|rideId|text -> saves it and sends CHAT|rideId|senderName|text
+    // to everyone on the ride (driver + passengers)
+    private void handleChat(String line) {
+        if (user == null)
+            return; // not logged in
+        String[] p = line.split("\\|", 3); // text is the last part, may contain "|"
+        if (p.length < 3 || p[2].isBlank())
+            return;
+        int rideId;
+        try {
+            rideId = Integer.parseInt(p[1].trim());
+        } catch (NumberFormatException ex) {
+            return;
+        }
+        String text = p[2];
+
+        int driverId = server.getRideDriverId(rideId);
+        List<Integer> passengers = server.getPassengerIds(rideId);
+        int me = user.id();
+
+        // only the driver or a passenger of this ride may write
+        if (me != driverId && !passengers.contains(me)) {
+            send("CHAT_FAIL|not on this ride");
+            return;
+        }
+        if (!server.saveMessage(rideId, me, text))
+            return;
+
+        String msg = "CHAT|" + rideId + "|" + user.fullName() + "|" + text;
+        server.sendToUser(driverId, msg); // first the driver
+        for (int id : passengers) { // then every passenger
+            server.sendToUser(id, msg);
+        }
+    }
+
+    // ==================== 4) Admin ====================
+
+    // ADMIN_WATCH: admin panel starts receiving the live map
+    private void handleAdminWatch() {
+        if (!isAdmin()) {
+            send("ERROR|Only admins can watch");
+            return;
+        }
+        watchingAsAdmin = true;
+        server.addAdmin(this);
+    }
+
+    // ADMIN_USERS -> USERS|id,studentNo,name,role,banned;...
+    private void handleAdminUsers() {
+        if (!isAdmin()) {
+            send("ERROR|Admins only");
+            return;
+        }
+        StringBuilder sb = new StringBuilder("USERS|");
+        for (User u : server.listUsers()) {
+            sb.append(u.id()).append(',')
+                    .append(u.studentNo()).append(',')
+                    .append(u.fullName()).append(',')
+                    .append(u.role()).append(',')
+                    .append(u.banned()).append(';');
+        }
+        send(sb.toString());
+    }
+
+    // ADMIN_BAN|userId|true/false
+    private void handleAdminBan(String[] parts) {
+        if (parts.length != 3) {
+            return;
+        }
+        if (!isAdmin()) {
+            send("ERROR|Admins only");
+            return;
+        }
+        try {
+            int targetId = Integer.parseInt(parts[1].trim());
+            boolean banned = Boolean.parseBoolean(parts[2].trim());
+            if (targetId == user.id()) {
+                send("ERROR|You cannot ban yourself");
+                return;
+            }
+            server.setUserBanned(targetId, banned);
+            send("BAN_OK|" + targetId + "|" + banned);
+            System.out.println("Admin set banned=" + banned + " for user " + targetId);
+        } catch (NumberFormatException ex) {
+            send("ERROR|Invalid user id");
+        }
+    }
+
+    // ADMIN_STATS -> statistics line built by the server
+    private void handleAdminStats() {
+        if (!isAdmin()) {
+            send("ERROR|Admins only");
+            return;
+        }
+        send(server.buildStatsMessage());
+    }
+
+    // ==================== 5) Live map ====================
+
+    // REGISTER_DRIVER|driverId (driver panel or simulator, before sending
+    // locations)
+    private void handleRegisterDriver(String[] parts) {
+        if (parts.length < 2) {
+            return;
+        }
+        String id = parts[1].trim();
+        if (driverId != null || id.isEmpty()) {
+            send("ERROR|Already registered or empty id");
+            return;
+        }
+        if (!server.registerDriver(id, this)) {
+            System.out.println("Rejected, id already connected: " + id);
+            send("ERROR|This driver id is already connected: " + id);
+            return;
+        }
+        driverId = id;
+        send("REGISTER_OK|" + id);
+        System.out.println("Driver connected: " + driverId);
+    }
+
+    // REGISTER_PASSENGER|passengerId (passenger panel, to receive LOCATIONS)
+    private void handleRegisterPassenger(String[] parts) {
+        if (parts.length < 2) {
+            return;
+        }
+        passengerId = parts[1].trim();
+        System.out.println("Passenger connected: " + passengerId);
+        server.addPassenger(this);
+    }
+
+    // DRIVER_LOC|driverId|lat|lon
+    private void handleDriverLocation(String[] parts, String message) {
+        if (parts.length < 4) {
+            return;
+        }
+        String id = parts[1].trim();
+        if (!id.equals(driverId)) {
+            System.out.println("Rejected, unregistered driver id: " + id);
+            return;
+        }
+        try {
+            double lat = Double.parseDouble(parts[2].trim());
+            double lon = Double.parseDouble(parts[3].trim());
+            server.updateDriverLocation(id, new DriverLocation(lat, lon));
+        } catch (NumberFormatException ex) {
+            System.out.println("Invalid location: " + message);
+        }
+    }
+
+    // STOP_LOC: driver pressed "Stop Sharing"
+    private void handleStopLocation() {
+        if (driverId != null) {
+            server.clearDriverLocation(driverId);
+            System.out.println("Driver stopped sharing: " + driverId);
         }
     }
 }

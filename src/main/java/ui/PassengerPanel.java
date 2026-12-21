@@ -1,5 +1,6 @@
 package ui;
 
+import model.EtaCalculator;
 import model.UserSession;
 
 import java.awt.*;
@@ -11,6 +12,8 @@ import java.io.PrintWriter;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -38,6 +41,16 @@ public class PassengerPanel extends JPanel {
     private final DefaultListModel<String> rideListModel = new DefaultListModel<>();
     private final JList<String> rideList = new JList<>(rideListModel);
     private final JLabel resMsgLabel = new JLabel(" ");
+    private final DefaultListModel<String> seatListModel = new DefaultListModel<>();
+    private final JList<String> seatList = new JList<>(seatListModel);
+    private final List<String> seatData = new ArrayList<>(); // raw "id,origin,time,lat,lon,driver,state,driverKey"
+                                                             // lines
+    // Last known position of every driver that shares location (key = driver's
+    // student no)
+    private final Map<String, GeoPosition> driverPositions = new HashMap<>();
+    private final Map<Integer, ChatWindow> chats = new HashMap<>(); // one chat window per ride
+    private MapMarker pickupMarker = null; // green pin, null = nothing selected
+    private Set<MapMarker> driverMarkers = new HashSet<>(); // last driver pins from LOCATIONS
 
     private final JXMapViewer mapViewer; // map component
     private final WaypointPainter<MapMarker> markerPainter; // marker painter for map
@@ -101,8 +114,10 @@ public class PassengerPanel extends JPanel {
 
         JButton refreshBtn = new JButton("Refresh");
         refreshBtn.addActionListener(e -> {
-            if (out != null)
+            if (out != null) {
                 out.println("LIST_RIDES");
+                out.println("MY_SEATS");
+            }
         });
 
         JButton reserveBtn = new JButton("Reserve");
@@ -133,14 +148,79 @@ public class PassengerPanel extends JPanel {
         ridesPanel.add(rideScroll, BorderLayout.CENTER);
         ridesPanel.add(rideBottom, BorderLayout.SOUTH);
 
-        JPanel rightPanel = new JPanel(new GridLayout(2, 1));
+        // Selecting a seat shows the driver's pickup point as a green pin
+        seatList.addListSelectionListener(e -> {
+            int i = seatList.getSelectedIndex(); // which row? (-1 = none)
+            if (e.getValueIsAdjusting() || i < 0 || i >= seatData.size())
+                return;
+            String[] f = seatData.get(i).split(",");
+            double lat = Double.parseDouble(f[3]);
+            double lon = Double.parseDouble(f[4]);
+            GeoPosition pos = new GeoPosition(lat, lon);
+            pickupMarker = new MapMarker("Pickup: " + f[5], pos, new Color(30, 150, 60));
+            mapViewer.setAddressLocation(pos); // move the map to the pickup point
+            refreshMarkers();
+        });
+
+        JPanel rightPanel = new JPanel(new GridLayout(3, 1));
         rightPanel.setPreferredSize(new Dimension(260, 0));
         JScrollPane driverScroll = new JScrollPane(driverList);
         driverScroll.setBorder(BorderFactory.createTitledBorder("Drivers online now"));
         rightPanel.add(driverScroll);
         rightPanel.add(ridesPanel);
+        JScrollPane seatScroll = new JScrollPane(seatList);
+        seatScroll.setBorder(BorderFactory.createTitledBorder("My seats (select to see pickup)"));
+
+        // Report: complain about the driver of the selected seat
+        JButton reportBtn = new JButton("Report");
+        reportBtn.addActionListener(e -> {
+            int i = seatList.getSelectedIndex();
+            if (out == null || i < 0 || i >= seatData.size()) {
+                resMsgLabel.setText("Select a seat first");
+                return;
+            }
+            String rideId = seatData.get(i).split(",")[0];
+            String reason = JOptionPane.showInputDialog(this, "What went wrong?");
+            if (reason == null || reason.isBlank())
+                return; // user pressed Cancel
+            reason = reason.replace("|", " "); // "|" would break our protocol
+            // REPORT|rideId|reportedUserId|reason (0: the server reports this ride's
+            // driver)
+            out.println("REPORT|" + rideId + "|0|" + reason);
+        });
+
+        // Chat: open the chat window of the selected seat's ride
+        JButton chatBtn = new JButton("Chat");
+        chatBtn.addActionListener(e -> {
+            int i = seatList.getSelectedIndex();
+            if (out == null || i < 0 || i >= seatData.size()) {
+                resMsgLabel.setText("Select a seat first");
+                return;
+            }
+            String[] f = seatData.get(i).split(",");
+            int rideId = Integer.parseInt(f[0]);
+            chatFor(rideId, f[1] + " " + f[2]).setVisible(true);
+        });
+
+        JPanel seatButtons = new JPanel(new GridLayout(1, 2, 5, 0));
+        seatButtons.add(chatBtn);
+        seatButtons.add(reportBtn);
+
+        JPanel seatPanel = new JPanel(new BorderLayout());
+        seatPanel.add(seatScroll, BorderLayout.CENTER);
+        seatPanel.add(seatButtons, BorderLayout.SOUTH);
+        rightPanel.add(seatPanel);
         add(rightPanel, BorderLayout.EAST);
     }
+
+    // Ask the server for fresh lists every 30 s, so rides that already left
+    // disappear
+    private final Timer refreshTimer = new Timer(30_000, e -> {
+        if (out != null) {
+            out.println("LIST_RIDES");
+            out.println("MY_SEATS");
+        }
+    });
 
     public void bindSession(UserSession session) {
         this.currentSession = session;
@@ -165,7 +245,11 @@ public class PassengerPanel extends JPanel {
                     out.println("AUTH|" + currentSession.getToken());
                 }
                 out.println("LIST_RIDES");
-                SwingUtilities.invokeLater(() -> updateConnectionState(true));
+                out.println("MY_SEATS");
+                SwingUtilities.invokeLater(() -> {
+                    updateConnectionState(true);
+                    refreshTimer.start();
+                });
 
                 String line;
                 while ((line = in.readLine()) != null) {
@@ -191,6 +275,7 @@ public class PassengerPanel extends JPanel {
         if ("RESERVE_OK".equals(line)) {
             resMsgLabel.setText("Reserved");
             out.println("LIST_RIDES");
+            out.println("MY_SEATS");
             return;
         }
         if (line.startsWith("RESERVE_FAIL")) {
@@ -198,6 +283,7 @@ public class PassengerPanel extends JPanel {
             String[] f = line.split("\\|", 2);
             resMsgLabel.setText(f.length == 2 ? f[1] : "Reserve failed");
             out.println("LIST_RIDES");
+            out.println("MY_SEATS");
             return;
         }
         if (line.startsWith("RIDES|")) {
@@ -208,13 +294,72 @@ public class PassengerPanel extends JPanel {
             }
             return;
         }
+        if (line.startsWith("RIDE_CANCELLED|")) {
+            // the driver cancelled a ride we had a seat on (pushed by the server)
+            SwingUtilities.invokeLater(() -> {
+                Toolkit.getDefaultToolkit().beep();
+                resMsgLabel.setText("A driver cancelled your ride");
+            });
+            out.println("LIST_RIDES");
+            out.println("MY_SEATS");
+            return;
+        }
+        if (line.startsWith("CHAT|")) {
+            // CHAT|rideId|senderName|text (limit 4: the text may contain "|")
+            String[] p = line.split("\\|", 4);
+            if (p.length < 4)
+                return;
+            int rideId = Integer.parseInt(p[1]);
+            SwingUtilities.invokeLater(() -> {
+                ChatWindow w = chatFor(rideId, rideTitle(rideId));
+                w.addMessage(p[2], p[3]);
+                if (!w.isActive()) { // the passenger is looking somewhere else
+                    Toolkit.getDefaultToolkit().beep();
+                    resMsgLabel.setText("New message from " + p[2]);
+                }
+                w.setVisible(true); // pop up when a message arrives
+                w.toFront();
+            });
+            return;
+        }
+        if (line.startsWith("CHAT_FAIL")) {
+            SwingUtilities.invokeLater(() -> resMsgLabel.setText("You are not on this ride"));
+            return;
+        }
+        if ("REPORT_OK".equals(line)) {
+            SwingUtilities.invokeLater(() -> resMsgLabel.setText("Report sent to admin"));
+            return;
+        }
+        if (line.startsWith("REPORT_FAIL")) {
+            String[] f = line.split("\\|", 2);
+            SwingUtilities.invokeLater(() -> resMsgLabel.setText(f.length == 2 ? f[1] : "Report failed"));
+            return;
+        }
+        if (line.startsWith("MY_SEATS|")) {
+            List<String> raw = new ArrayList<>();
+            for (String entry : line.substring("MY_SEATS|".length()).split(";")) {
+                if (!entry.isBlank())
+                    raw.add(entry);
+            }
+            SwingUtilities.invokeLater(() -> {
+                seatListModel.clear();
+                seatData.clear(); // forget the old raw lines
+                pickupMarker = null; // the selection is gone, so is the pin
+                for (String entry : raw) {
+                    seatData.add(entry); // keep the full line (with lat/lon)
+                    seatListModel.addElement(seatLabel(entry));
+                }
+                refreshMarkers();
+            });
+            return;
+        }
         if (!line.startsWith("LOCATIONS|"))
             return;
         String data = line.substring("LOCATIONS|".length());
 
         List<String> rows = new ArrayList<>();
         Set<MapMarker> markers = new HashSet<>();
-        markers.add(campusMarker); // always show campus
+        Map<String, GeoPosition> positions = new HashMap<>();
 
         for (String entry : data.split(";")) {
             if (entry.isBlank())
@@ -227,6 +372,7 @@ public class PassengerPanel extends JPanel {
                 double lon = Double.parseDouble(p[2]);
                 rows.add(String.format("🚗 %s  →  %.5f, %.5f", p[0], lat, lon));
                 markers.add(new MapMarker(p[0], new GeoPosition(lat, lon), new Color(30, 90, 220)));
+                positions.put(p[0], new GeoPosition(lat, lon));
             } catch (NumberFormatException ignored) {
             }
         }
@@ -236,9 +382,66 @@ public class PassengerPanel extends JPanel {
             for (String r : rows)
                 driverListModel.addElement(r);
             countLabel.setText("Active Drivers: " + rows.size());
-            markerPainter.setWaypoints(markers);
-            mapViewer.repaint();
+            driverMarkers = markers;
+            refreshMarkers();
+
+            // New driver positions -> recalculate the ETA text of every seat
+            driverPositions.clear();
+            driverPositions.putAll(positions);
+            for (int i = 0; i < seatData.size(); i++) {
+                seatListModel.set(i, seatLabel(seatData.get(i))); // set() keeps the selection
+            }
         });
+    }
+
+    // One row of "My seats", e.g. "Güzelyalı – 2026-12-20 19:33 – Ayşe Yılmaz –
+    // driver ~6 min away"
+    // "Konak 2026-12-21 10:30" for a ride in My seats, or "Ride 14" if not found
+    private String rideTitle(int rideId) {
+        for (String entry : seatData) {
+            String[] f = entry.split(",");
+            if (f[0].equals(String.valueOf(rideId)))
+                return f[1] + " " + f[2];
+        }
+        return "Ride " + rideId;
+    }
+
+    // Returns the chat window of this ride, creates it the first time
+    private ChatWindow chatFor(int rideId, String title) {
+        ChatWindow w = chats.get(rideId);
+        if (w == null) {
+            w = new ChatWindow(rideId, title, out);
+            chats.put(rideId, w);
+        }
+        return w;
+    }
+
+    private String seatLabel(String entry) {
+        String[] f = entry.split(",");
+        // f[0]=id f[1]=origin f[2]=time f[3]=lat f[4]=lon f[5]=driver
+        // f[6]=done/upcoming f[7]=driverKey
+        boolean done = f.length > 6 && "done".equals(f[6]);
+        String text = (done ? "[DONE] " : "") + f[1] + " – " + f[2] + " – " + f[5];
+        if (done || f.length < 8) {
+            return text; // no ETA for rides that already left
+        }
+        GeoPosition driver = driverPositions.get(f[7]);
+        if (driver == null) {
+            return text + " – driver not sharing location";
+        }
+        int min = EtaCalculator.minutes(driver.getLatitude(), driver.getLongitude(),
+                Double.parseDouble(f[3]), Double.parseDouble(f[4]));
+        return text + " – driver ~" + min + " min away";
+    }
+
+    // Draws campus + drivers + (if a seat is selected) the green pickup pin
+    private void refreshMarkers() {
+        Set<MapMarker> all = new HashSet<>(driverMarkers);
+        all.add(campusMarker); // always show campus
+        if (pickupMarker != null)
+            all.add(pickupMarker);
+        markerPainter.setWaypoints(all);
+        mapViewer.repaint();
     }
 
     private void updateConnectionState(boolean isConnected) {

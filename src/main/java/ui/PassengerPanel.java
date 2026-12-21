@@ -2,6 +2,8 @@ package ui;
 
 import model.EtaCalculator;
 import model.UserSession;
+import model.DriverLocation;
+import service.LaptopLocationService;
 
 import java.awt.*;
 import java.awt.geom.Point2D;
@@ -58,7 +60,8 @@ public class PassengerPanel extends JPanel {
 
     private UserSession currentSession; // logged-in user session
     private Socket socket;
-    private PrintWriter out; // for sending messages to server
+    private volatile PrintWriter out; // for sending messages to server
+    private volatile String listRidesCmd = "LIST_RIDES";
 
     public PassengerPanel() {
         setLayout(new BorderLayout());
@@ -115,7 +118,7 @@ public class PassengerPanel extends JPanel {
         JButton refreshBtn = new JButton("Refresh");
         refreshBtn.addActionListener(e -> {
             if (out != null) {
-                out.println("LIST_RIDES");
+                out.println(listRidesCmd);
                 out.println("MY_SEATS");
             }
         });
@@ -217,7 +220,7 @@ public class PassengerPanel extends JPanel {
     // disappear
     private final Timer refreshTimer = new Timer(30_000, e -> {
         if (out != null) {
-            out.println("LIST_RIDES");
+            out.println(listRidesCmd);
             out.println("MY_SEATS");
         }
     });
@@ -234,6 +237,10 @@ public class PassengerPanel extends JPanel {
         }
 
         Thread thread = new Thread(() -> {
+            DriverLocation loc = new LaptopLocationService().getClosestLocation();
+            if (loc != null) {
+                listRidesCmd = "LIST_RIDES|" + loc.getLatitude() + "|" + loc.getLongitude();
+            }
             try {
                 socket = new Socket(currentSession.getHost(), currentSession.getPort());
                 out = new PrintWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true);
@@ -244,7 +251,7 @@ public class PassengerPanel extends JPanel {
                 if (currentSession.getToken() != null) {
                     out.println("AUTH|" + currentSession.getToken());
                 }
-                out.println("LIST_RIDES");
+                out.println(listRidesCmd);
                 out.println("MY_SEATS");
                 SwingUtilities.invokeLater(() -> {
                     updateConnectionState(true);
@@ -283,7 +290,7 @@ public class PassengerPanel extends JPanel {
         }
         if ("RESERVE_OK".equals(line)) {
             resMsgLabel.setText("Reserved");
-            out.println("LIST_RIDES");
+            out.println(listRidesCmd);
             out.println("MY_SEATS");
             return;
         }
@@ -291,7 +298,7 @@ public class PassengerPanel extends JPanel {
             // RESERVE_FAIL|reason -> show the reason the server sent
             String[] f = line.split("\\|", 2);
             resMsgLabel.setText(f.length == 2 ? f[1] : "Reserve failed");
-            out.println("LIST_RIDES");
+            out.println(listRidesCmd);
             out.println("MY_SEATS");
             return;
         }
@@ -309,7 +316,7 @@ public class PassengerPanel extends JPanel {
                 Toolkit.getDefaultToolkit().beep();
                 resMsgLabel.setText("A driver cancelled your ride");
             });
-            out.println("LIST_RIDES");
+            out.println(listRidesCmd);
             out.println("MY_SEATS");
             return;
         }
@@ -428,9 +435,10 @@ public class PassengerPanel extends JPanel {
     private String seatLabel(String entry) {
         String[] f = entry.split(",");
         // f[0]=id f[1]=origin f[2]=time f[3]=lat f[4]=lon f[5]=driver
-        // f[6]=done/upcoming f[7]=driverKey
+        // f[6]=done/upcoming f[7]=driverKey f[8]=costShare
         boolean done = f.length > 6 && "done".equals(f[6]);
-        String text = (done ? "[DONE] " : "") + f[1] + " – " + f[2] + " – " + f[5];
+        String text = (done ? "[DONE] " : "") + f[1] + " – " + f[2] + " – " + f[5]
+                + (f.length > 8 ? " | " + f[8] + " TL" : "");
         if (done || f.length < 8) {
             return text; // no ETA for rides that already left
         }

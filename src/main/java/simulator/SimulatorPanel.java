@@ -2,6 +2,7 @@ package simulator;
 
 import javax.swing.*;
 import java.awt.FlowLayout;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import javax.swing.Timer;
@@ -13,8 +14,6 @@ public class SimulatorPanel extends JFrame {
     private final JLabel statusLabel = new JLabel("Status: Idle");
     private final List<VirtualDriver> drivers = new ArrayList<>();
     private final JLabel statsLabel = new JLabel("Connected: 0 | Messages: 0 | Errors: 0");
-
-
 
     public SimulatorPanel() {
         super("SE360 - Simulator");
@@ -37,12 +36,21 @@ public class SimulatorPanel extends JFrame {
     }
 
     private void startSimulation() {
+        List<List<double[]>> routes = new ArrayList<>();
+        try {
+            for (String name : RouteLoader.ROUTE_NAMES) {
+                routes.add(RouteLoader.load(name));
+            }
+        } catch (IOException ex) {
+            JOptionPane.showMessageDialog(this, "Could not load routes: " + ex.getMessage());
+            return;
+        }
+
         int count = (Integer) countSpinner.getValue();
         for (int i = 1; i <= count; i++) {
             String id = String.format("SIM%03d", i);
-            double lat = 38.42 + (Math.random() - 0.5) * 0.1;
-            double lon = 27.13 + (Math.random() - 0.5) * 0.1;
-            VirtualDriver driver = new VirtualDriver(id, lat, lon);
+            List<double[]> route = routes.get(i % routes.size()); // spread drivers over routes
+            VirtualDriver driver = new VirtualDriver(id, route);
             drivers.add(driver);
             new Thread(driver).start();
         }
@@ -50,7 +58,6 @@ public class SimulatorPanel extends JFrame {
         startButton.setEnabled(false);
         countSpinner.setEnabled(false);
         stopButton.setEnabled(true);
-
     }
 
     private void stopSimulation() {
@@ -64,13 +71,11 @@ public class SimulatorPanel extends JFrame {
         stopButton.setEnabled(false);
     }
 
-    private void updateStats(){
+    private void updateStats() {
         int connected = SimulatorStats.connected.get();
         int messages = SimulatorStats.messagesSent.get();
         int errors = SimulatorStats.errors.get();
-
         statsLabel.setText("Connected: " + connected + " | Messages: " + messages + " | Errors: " + errors);
-
     }
 
     public static void main(String[] args) {

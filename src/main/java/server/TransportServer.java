@@ -130,8 +130,8 @@ public class TransportServer {
         return db.driverHasRideAt(driverId, departureTime);
     }
 
-    public List<String> getOpenRides(int passengerId) {
-        return db.getOpenRides(passengerId);
+    public List<String> getOpenRides(int passengerId, Double lat, Double lon) {
+        return db.getOpenRides(passengerId, lat, lon);
     }
 
     // Locks a seat; if it works, tells the driver right away (if online)

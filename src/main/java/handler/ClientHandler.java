@@ -114,7 +114,7 @@ public class ClientHandler implements Runnable {
             case "AUTH" -> handleAuth(parts);
             // 2) Rides
             case "CREATE_RIDE" -> handleCreateRide(message);
-            case "LIST_RIDES" -> handleListRides();
+            case "LIST_RIDES" -> handleListRides(parts);
             case "RESERVE" -> handleReserve(parts);
             case "MY_RIDES" -> handleMyRides();
             case "MY_SEATS" -> handleMySeats();
@@ -292,11 +292,18 @@ public class ClientHandler implements Runnable {
         }
     }
 
-    // LIST_RIDES -> RIDES|ride;ride;...
-    private void handleListRides() {
+    // LIST_RIDES|lat|lon
+    private void handleListRides(String[] parts) {
         // -1 = not logged in, so nothing is marked [RESERVED]
         int me = (user == null) ? -1 : user.id();
-        send("RIDES|" + String.join(";", server.getOpenRides(me)));
+        try {
+            if (parts.length == 3) {
+                send("RIDES|" + String.join(";", server.getOpenRides(
+                        me, Double.parseDouble(parts[1]), Double.parseDouble(parts[2]))));
+                return;
+            }
+        } catch (NumberFormatException ignored) {}
+        send("RIDES|" + String.join(";", server.getOpenRides(me, null, null)));
     }
 
     // RESERVE|rideId (passengers only)

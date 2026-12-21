@@ -19,6 +19,8 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Comparator;
+import java.util.Locale;
 
 public class DatabaseManager {
 
@@ -312,13 +314,13 @@ public class DatabaseManager {
     // plus the rides this passenger already reserved (marked [RESERVED])
     // Row: "8 - [RESERVED] Alsancak - 2026-12-20 15:45 - 1 seats left - 150.0 TL -
     // Ayşe Yılmaz"
-    public synchronized List<String> getOpenRides(int passengerId) {
+    public synchronized List<String> getOpenRides(int passengerId, Double pLat, Double pLon) {
         List<String> rides = new ArrayList<>();
-        String sql = "SELECT r.id, r.origin_name, r.departure_time, r.available_seats, r.total_cost, "
-                + "  u.first_name, u.last_name, my.id AS my_reservation "
-                + "FROM rides r "
-                + "JOIN users u ON u.id = r.driver_id "
-                // LEFT JOIN: keep every ride; my.id is NULL when I have no seat on it
+        Map<String, Double> detours = new LinkedHashMap<>();
+        boolean hasLoc = pLat != null && pLon != null;
+        String sql = "SELECT r.id, r.origin_name, r.origin_lat, r.origin_lon, r.departure_time, "
+                + "  r.available_seats, r.total_cost, u.first_name, u.last_name, my.id AS my_reservation "
+                + "FROM rides r JOIN users u ON u.id = r.driver_id "
                 + "LEFT JOIN reservations my ON my.ride_id = r.id AND my.passenger_id = ? AND my.status = 'ACCEPTED' "
                 + "WHERE r.status = 'PLANNED' AND r.departure_time > " + NOW_SQL + " "
                 + "  AND (r.available_seats > 0 OR my.id IS NOT NULL) "
@@ -329,16 +331,26 @@ public class DatabaseManager {
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     boolean mine = rs.getObject("my_reservation") != null;
-                    rides.add(rs.getInt("id") + " - " + (mine ? "[RESERVED] " : "")
+                    String line = rs.getInt("id") + " - " + (mine ? "[RESERVED] " : "")
                             + rs.getString("origin_name") + " - " + rs.getString("departure_time")
                             + " - " + rs.getInt("available_seats") + " seats left - "
                             + rs.getDouble("total_cost") + " TL - "
-                            + rs.getString("first_name") + " " + rs.getString("last_name"));
+                            + rs.getString("first_name") + " " + rs.getString("last_name");
+                    if (hasLoc) {
+                        double lat = rs.getDouble("origin_lat"), lon = rs.getDouble("origin_lon");
+                        double detour = Math.max(0, distanceKm(lat, lon, pLat, pLon)
+                                + distanceKm(pLat, pLon, CAMPUS_LAT, CAMPUS_LON)
+                                - distanceKm(lat, lon, CAMPUS_LAT, CAMPUS_LON));
+                        line += String.format(Locale.US, " (+%.1f km)", detour);
+                        detours.put(line, detour);
+                    }
+                    rides.add(line);
                 }
             }
         } catch (SQLException e) {
             System.err.println("List rides error: " + e.getMessage());
         }
+        if (hasLoc) rides.sort(Comparator.comparingDouble(detours::get));
         return rides;
     }
 
@@ -517,10 +529,12 @@ public class DatabaseManager {
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     String names = rs.getString(7); // null when there are no passengers
+                    double share = rs.getDouble(5) / (rs.getInt(6) + 1.0);
                     list.add(rs.getInt(1) + "," + rs.getString(2) + "," + rs.getString(3) + ","
                             + rs.getInt(4) + "," + rs.getInt(6) + "," + rs.getDouble(5) + ","
                             + (names == null ? "-" : names) + ","
-                            + (rs.getInt("done") == 1 ? "done" : "upcoming"));
+                            + (rs.getInt("done") == 1 ? "done" : "upcoming") + ","
+                            + String.format(Locale.US, "%.2f", share));
                 }
             }
         } catch (SQLException e) {
@@ -534,7 +548,8 @@ public class DatabaseManager {
     public synchronized List<String> getMySeats(int passengerId) {
         List<String> seats = new ArrayList<>();
         String sql = "SELECT r.id, r.origin_name, r.departure_time, r.origin_lat, r.origin_lon, "
-                + "u.first_name, u.last_name, u.student_no, " // student_no = the driver's key in LOCATIONS
+                + "u.first_name, u.last_name, u.student_no, r.total_cost, " // student_no = the driver's key in LOCATIONS
+                + "(SELECT COUNT(*) FROM reservations x WHERE x.ride_id = r.id AND x.status = 'ACCEPTED') AS taken, "
                 + "r.departure_time <= " + NOW_SQL + " AS done " // 1 = already left, 0 = upcoming
                 + "FROM reservations res "
                 + "JOIN rides r ON res.ride_id = r.id "
@@ -555,8 +570,10 @@ public class DatabaseManager {
                     String driverName = rs.getString("first_name") + " " + rs.getString("last_name");
 
                     String state = rs.getInt("done") == 1 ? "done" : "upcoming";
+                    double share = rs.getDouble("total_cost") / (rs.getInt("taken") + 1.0);
                     seats.add(id + "," + origin + "," + time + "," + lat + "," + lon + "," + driverName + "," + state
-                            + "," + rs.getString("student_no"));
+                            + "," + rs.getString("student_no") + ","
+                            + String.format(Locale.US, "%.2f", share));
                 }
             }
         } catch (SQLException e) {

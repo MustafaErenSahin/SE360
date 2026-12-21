@@ -608,7 +608,8 @@ public class DriverPanel extends JPanel {
 
         return "<html><div style='padding:4px'>"
                 + "<b>" + f[1] + "</b> &nbsp;" + when + "<br>"
-                + taken + "/" + (free + taken) + " seats taken &nbsp;·&nbsp; " + f[5] + " TL<br>"
+                + taken + "/" + (free + taken) + " seats taken &nbsp;·&nbsp; " + f[5] + " TL"
+                + (f.length > 8 ? " (" + f[8] + " TL/person)" : "") + "<br>"
                 + "<font color='#6c757d'>" + names + "</font>"
                 + "</div></html>";
     }

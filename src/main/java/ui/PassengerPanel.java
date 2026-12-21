@@ -272,6 +272,15 @@ public class PassengerPanel extends JPanel {
 
     // Format: LOCATIONS|id,lat,lon;id,lat,lon;
     private void handleServerMessage(String line) {
+
+        // Server bans this account and closes the connection right after
+        if (line.startsWith("BANNED")) {
+            String[] f = line.split("\\|", 2);
+            String reason = f.length == 2 ? f[1] : "Your account has been banned";
+            SwingUtilities.invokeLater(() ->
+                    JOptionPane.showMessageDialog(this, reason, "Banned", JOptionPane.ERROR_MESSAGE));
+            return;
+        }
         if ("RESERVE_OK".equals(line)) {
             resMsgLabel.setText("Reserved");
             out.println("LIST_RIDES");

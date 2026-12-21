@@ -192,6 +192,11 @@ public class TransportServer {
         if (banned) {
             // Throw away the banned user's tokens so they cannot AUTH again
             sessions.values().removeIf(u -> u.id() == userId);
+            // If the user is online right now, close that connection too
+            ClientHandler h = onlineUsers.remove(userId);
+            if (h != null) {
+                h.kick("Your account has been banned");
+            }
         }
     }
 

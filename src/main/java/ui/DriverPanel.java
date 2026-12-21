@@ -507,6 +507,14 @@ public class DriverPanel extends JPanel {
     // Called from the socket thread, so UI changes go through invokeLater
     private void handleServerMessage(String line) {
         SwingUtilities.invokeLater(() -> {
+
+            // Server bans this account and closes the connection right after
+            if (line.startsWith("BANNED")) {
+                String[] f = line.split("\\|", 2);
+                String reason = f.length == 2 ? f[1] : "Your account has been banned";
+                JOptionPane.showMessageDialog(this, reason, "Banned", JOptionPane.ERROR_MESSAGE);
+                return;
+            }
             if (line.startsWith("AUTH_OK")) {
                 out.println("MY_RIDES"); // logged in: load my rides
                 refreshTimer.start();

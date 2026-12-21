@@ -33,6 +33,8 @@ public class AdminPanel extends JPanel {
     private final JTable usersTable;
     private volatile PrintWriter out; // set when connected, null when not
     private final DefaultTableModel statsModel;
+    private final DefaultTableModel complaintsModel; // the data behind the complaints table
+    private final JTable complaintsTable;            // what the admin sees and clicks
 
     public AdminPanel() {
         setLayout(new BorderLayout());
@@ -96,10 +98,43 @@ public class AdminPanel extends JPanel {
         statsPanel.add(new JScrollPane(new JTable(statsModel)), BorderLayout.CENTER);
         statsPanel.add(refreshStatsButton, BorderLayout.SOUTH);
 
+        // Complaints tab: read-only table of all reports sent by users
+        complaintsModel = new DefaultTableModel(new String[] {
+                "ID", "Reporter", "Reported ID", "Reported", "Ride", "Reason", "Status", "Date" }, 0) {
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return false; // admin uses buttons, not typing
+            }
+        };
+        complaintsTable = new JTable(complaintsModel);
+        complaintsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        complaintsTable.getColumnModel().getColumn(5).setPreferredWidth(300); // Reason is the long one
+
+        JPanel complaintsPanel = new JPanel(new BorderLayout());
+        complaintsPanel.add(new JScrollPane(complaintsTable), BorderLayout.CENTER);
+
+        JButton refreshComplaintsButton = new JButton("Refresh");
+        JButton banReportedButton = new JButton("Ban reported user");
+        JButton resolveButton = new JButton("Mark resolved");
+        JButton rejectButton = new JButton("Reject");
+
+        refreshComplaintsButton.addActionListener(e -> sendToServer("ADMIN_COMPLAINTS"));
+        banReportedButton.addActionListener(e -> banReportedUser());
+        resolveButton.addActionListener(e -> changeComplaintStatus("RESOLVED"));
+        rejectButton.addActionListener(e -> changeComplaintStatus("REJECTED"));
+
+        JPanel complaintButtons = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        complaintButtons.add(refreshComplaintsButton);
+        complaintButtons.add(banReportedButton);
+        complaintButtons.add(resolveButton);
+        complaintButtons.add(rejectButton);
+        complaintsPanel.add(complaintButtons, BorderLayout.SOUTH);
+
+
         JTabbedPane tabs = new JTabbedPane();
         tabs.addTab("Live Map", mapViewer);
         tabs.addTab("Users", usersPanel);
-        tabs.addTab("Complaints", new JLabel("Complaints will be here"));
+        tabs.addTab("Complaints", complaintsPanel);
         tabs.addTab("Statistics", statsPanel);
         add(tabs, BorderLayout.CENTER);
 
@@ -123,6 +158,7 @@ public class AdminPanel extends JPanel {
                 out.println("ADMIN_WATCH");// 2) send me the map
                 out.println("ADMIN_USERS"); // 3) load the user table once at start
                 out.println("ADMIN_STATS"); // 4) load statistics once at start
+                out.println("ADMIN_COMPLAINTS"); // 5) load complaints once at start
                 String line;
                 while ((line = in.readLine()) != null) {
                     handleServerMessage(line);
@@ -153,6 +189,46 @@ public class AdminPanel extends JPanel {
         String userId = (String) usersModel.getValueAt(row, 0); // column 0 = ID
         sendToServer("ADMIN_BAN|" + userId + "|" + banned);
     }
+
+    // Returns the selected complaint row, or -1 (and shows a message) if none
+    private int selectedComplaintRow() {
+        int row = complaintsTable.getSelectedRow();
+        if (row < 0) {
+            JOptionPane.showMessageDialog(this, "Select a complaint first.");
+        }
+        return row;
+    }
+
+    // Sends ADMIN_RESOLVE for the selected complaint
+    private void changeComplaintStatus(String status) {
+        int row = selectedComplaintRow();
+        if (row < 0) {
+            return;
+        }
+        String complaintId = (String) complaintsModel.getValueAt(row, 0); // column 0 = ID
+        sendToServer("ADMIN_RESOLVE|" + complaintId + "|" + status);
+    }
+
+    // Bans the reported user of the selected complaint and closes the complaint
+    private void banReportedUser() {
+        int row = selectedComplaintRow();
+        if (row < 0) {
+            return;
+        }
+        String complaintId = (String) complaintsModel.getValueAt(row, 0); // column 0 = ID
+        String reportedId = (String) complaintsModel.getValueAt(row, 2);  // column 2 = Reported ID
+        String reportedName = (String) complaintsModel.getValueAt(row, 3);
+
+        int answer = JOptionPane.showConfirmDialog(this,
+                "Ban " + reportedName + "? They will be logged out right away.",
+                "Confirm ban", JOptionPane.YES_NO_OPTION);
+        if (answer != JOptionPane.YES_OPTION) {
+            return; // admin changed their mind
+        }
+        sendToServer("ADMIN_BAN|" + reportedId + "|true");
+        sendToServer("ADMIN_RESOLVE|" + complaintId + "|RESOLVED");
+    }
+
     // Format: LOCATIONS|id,lat,lon;id,lat,lon;
     private void handleServerMessage(String line) {
 
@@ -162,6 +238,19 @@ public class AdminPanel extends JPanel {
         }
         if (line.startsWith("BAN_OK|")) {
             sendToServer("ADMIN_USERS"); // reload the table to show the new state
+            return;
+        }
+        if (line.startsWith("COMPLAINTS|")) {
+            showComplaints(line.substring("COMPLAINTS|".length()));
+            return;
+        }
+        if (line.startsWith("RESOLVE_OK|")) {
+            sendToServer("ADMIN_COMPLAINTS"); // reload the table to show the new status
+            return;
+        }
+        if (line.startsWith("ERROR|")) {
+            String msg = line.substring("ERROR|".length());
+            SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(this, msg));
             return;
         }
         if (line.startsWith("USERS|")) {
@@ -210,6 +299,23 @@ public class AdminPanel extends JPanel {
             usersModel.setRowCount(0); // clear old rows
             for (String[] r : rows) {
                 usersModel.addRow(r);
+            }
+        });
+    }
+
+    // data format: id,reporter,reportedId,reported,rideId,reason,status,date;...
+    private void showComplaints(String data) {
+        List<String[]> rows = new ArrayList<>();
+        for (String entry : data.split(";")) {
+            String[] p = entry.split(",", -1); // -1 keeps empty fields
+            if (p.length == 8) {
+                rows.add(p);
+            }
+        }
+        SwingUtilities.invokeLater(() -> {
+            complaintsModel.setRowCount(0); // clear old rows
+            for (String[] r : rows) {
+                complaintsModel.addRow(r);
             }
         });
     }

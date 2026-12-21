@@ -646,6 +646,50 @@ public class DatabaseManager {
 
     // ======================= 4) ADMIN =======================
 
+    // Returns every complaint for the admin panel, open ones first, newest first.
+    // Each row: id, reporterName, reportedId, reportedName, rideId, reason, status, createdAt
+    public synchronized List<String[]> listComplaints() {
+        List<String[]> rows = new ArrayList<>();
+        String sql = "SELECT c.id, c.reported_id, c.ride_id, c.reason, c.status, c.created_at, " +
+                "  r.first_name || ' ' || r.last_name AS reporter_name, " +
+                "  t.first_name || ' ' || t.last_name AS reported_name " +
+                "FROM complaints c " +
+                "JOIN users r ON r.id = c.reporter_id " +
+                "JOIN users t ON t.id = c.reported_id " +
+                "ORDER BY (c.status = 'OPEN') DESC, c.id DESC";
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            while (rs.next()) {
+                String rideId = rs.getString("ride_id");
+                rows.add(new String[] {
+                        rs.getString("id"),
+                        rs.getString("reporter_name"),
+                        rs.getString("reported_id"),
+                        rs.getString("reported_name"),
+                        rideId == null ? "-" : rideId,
+                        rs.getString("reason"),
+                        rs.getString("status"),
+                        rs.getString("created_at")
+                });
+            }
+        } catch (SQLException e) {
+            System.err.println("List complaints error: " + e.getMessage());
+        }
+        return rows;
+    }
+
+    // Marks a complaint as RESOLVED or REJECTED. Returns false if nothing changed.
+    public synchronized boolean setComplaintStatus(int complaintId, String status) {
+        String sql = "UPDATE complaints SET status = ? WHERE id = ?";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, status);
+            ps.setInt(2, complaintId);
+            return ps.executeUpdate() == 1; // 1 row updated = this id exists
+        } catch (SQLException e) {
+            System.err.println("Complaint status error: " + e.getMessage());
+            return false;
+        }
+    }
     public synchronized void setBanned(int userId, boolean banned) {
         String sql = "UPDATE users SET is_banned = ? WHERE id = ?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {

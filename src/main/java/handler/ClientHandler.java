@@ -126,6 +126,9 @@ public class ClientHandler implements Runnable {
             case "ADMIN_USERS" -> handleAdminUsers();
             case "ADMIN_BAN" -> handleAdminBan(parts);
             case "ADMIN_STATS" -> handleAdminStats();
+            case "ADMIN_COMPLAINTS" -> handleAdminComplaints();
+            case "ADMIN_RESOLVE" -> handleAdminResolve(parts);
+
             // 5) Live map
             case "REGISTER_DRIVER" -> handleRegisterDriver(parts);
             case "REGISTER_PASSENGER" -> handleRegisterPassenger(parts);
@@ -495,6 +498,58 @@ public class ClientHandler implements Runnable {
             return;
         }
         send(server.buildStatsMessage());
+    }
+
+    // ADMIN_COMPLAINTS -> COMPLAINTS|id,reporter,reportedId,reported,rideId,reason,status,date;...
+    private void handleAdminComplaints() {
+        if (!isAdmin()) {
+            send("ERROR|Admins only");
+            return;
+        }
+        StringBuilder sb = new StringBuilder("COMPLAINTS|");
+        for (String[] row : server.listComplaints()) {
+            for (int i = 0; i < row.length; i++) {
+                if (i > 0) {
+                    sb.append(',');
+                }
+                sb.append(cleanField(row[i]));
+            }
+            sb.append(';');
+        }
+        send(sb.toString());
+    }
+
+    // Our protocol uses | ; , as separators, so they cannot appear inside a field
+    private static String cleanField(String s) {
+        return s == null ? "" : s.replaceAll("[|;,\\r\\n]", " ");
+    }
+
+    // ADMIN_RESOLVE|complaintId|RESOLVED or REJECTED -> RESOLVE_OK|complaintId|status
+    private void handleAdminResolve(String[] parts) {
+        if (!isAdmin()) {
+            send("ERROR|Admins only");
+            return;
+        }
+        if (parts.length != 3) {
+            send("ERROR|Invalid request");
+            return;
+        }
+        String status = parts[2].trim().toUpperCase();
+        if (!status.equals("RESOLVED") && !status.equals("REJECTED")) {
+            send("ERROR|Status must be RESOLVED or REJECTED");
+            return;
+        }
+        try {
+            int complaintId = Integer.parseInt(parts[1].trim());
+            if (server.setComplaintStatus(complaintId, status)) {
+                send("RESOLVE_OK|" + complaintId + "|" + status);
+                System.out.println("Admin set complaint #" + complaintId + " to " + status);
+            } else {
+                send("ERROR|Complaint not found");
+            }
+        } catch (NumberFormatException ex) {
+            send("ERROR|Invalid complaint id");
+        }
     }
 
     // ==================== 5) Live map ====================

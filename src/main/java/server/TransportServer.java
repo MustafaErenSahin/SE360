@@ -187,6 +187,14 @@ public class TransportServer {
         return db.listUsers();
     }
 
+    public List<String[]> listComplaints() {
+        return db.listComplaints();
+    }
+
+    public boolean setComplaintStatus(int complaintId, String status) {
+        return db.setComplaintStatus(complaintId, status);
+    }
+
     public void setUserBanned(int userId, boolean banned) {
         db.setBanned(userId, banned);
         if (banned) {

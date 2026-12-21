@@ -25,11 +25,16 @@ public class DatabaseManager {
     private Connection conn;
 
     public DatabaseManager() {
+        this("jdbc:sqlite:se360.db");
+    }
+
+    // Tests pass their own database file so the real se360.db is never touched
+    public DatabaseManager(String url) {
         try {
             SQLiteConfig config = new SQLiteConfig();
             config.enforceForeignKeys(true); // foreign key checks are OFF by default in SQLite
             SQLiteDataSource ds = new SQLiteDataSource(config);
-            ds.setUrl("jdbc:sqlite:se360.db");
+            ds.setUrl(url);
             conn = ds.getConnection();
             createTables();
             SchoolRecordsSeeder.seed(conn);

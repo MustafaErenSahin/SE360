@@ -81,7 +81,7 @@ public class DriverPanel extends JPanel {
     private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
     // Start districts (the destination is always the campus). Name -> rough center
-    private static final Map<String, GeoPosition> DISTRICTS = new LinkedHashMap<>();
+    static final Map<String, GeoPosition> DISTRICTS = new LinkedHashMap<>();
     static {
         DISTRICTS.put("Bornova", new GeoPosition(38.4622, 27.2167));
         DISTRICTS.put("Karşıyaka", new GeoPosition(38.4594, 27.1150));

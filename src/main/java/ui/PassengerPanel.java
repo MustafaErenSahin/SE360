@@ -62,6 +62,8 @@ public class PassengerPanel extends JPanel {
     private Socket socket;
     private volatile PrintWriter out; // for sending messages to server
     private volatile String listRidesCmd = "LIST_RIDES";
+    private volatile String gpsCmd = "LIST_RIDES"; // used while "My location" is selected
+    private final JComboBox<String> fromBox = new JComboBox<>();
 
     public PassengerPanel() {
         setLayout(new BorderLayout());
@@ -149,6 +151,17 @@ public class PassengerPanel extends JPanel {
         JScrollPane rideScroll = new JScrollPane(rideList);
         rideScroll.setBorder(BorderFactory.createTitledBorder("Rides to campus (select + Reserve)"));
         ridesPanel.add(rideScroll, BorderLayout.CENTER);
+        // From: where the passenger starts (the destination is always the campus)
+        fromBox.addItem("My location");
+        for (String name : DriverPanel.DISTRICTS.keySet()) {
+            fromBox.addItem(name);
+        }
+        fromBox.addActionListener(e -> updateOrigin());
+
+        JPanel fromPanel = new JPanel(new BorderLayout(6, 0));
+        fromPanel.add(new JLabel("From"), BorderLayout.WEST);
+        fromPanel.add(fromBox, BorderLayout.CENTER);
+        ridesPanel.add(fromPanel, BorderLayout.NORTH);
         ridesPanel.add(rideBottom, BorderLayout.SOUTH);
 
         // Selecting a seat shows the driver's pickup point as a green pin
@@ -225,6 +238,19 @@ public class PassengerPanel extends JPanel {
         }
     });
 
+    // Uses the selected district (or the GPS position) as the start point
+    private void updateOrigin() {
+        GeoPosition pos = DriverPanel.DISTRICTS.get((String) fromBox.getSelectedItem());
+        if (pos == null) { // "My location" is not a district
+            listRidesCmd = gpsCmd;
+        } else {
+            listRidesCmd = "LIST_RIDES|" + pos.getLatitude() + "|" + pos.getLongitude();
+        }
+        if (out != null) {
+            out.println(listRidesCmd);
+        }
+    }
+
     public void bindSession(UserSession session) {
         this.currentSession = session;
         connectToServer();
@@ -239,7 +265,10 @@ public class PassengerPanel extends JPanel {
         Thread thread = new Thread(() -> {
             DriverLocation loc = new LaptopLocationService().getClosestLocation();
             if (loc != null) {
-                listRidesCmd = "LIST_RIDES|" + loc.getLatitude() + "|" + loc.getLongitude();
+                gpsCmd = "LIST_RIDES|" + loc.getLatitude() + "|" + loc.getLongitude();
+                if (fromBox.getSelectedIndex() == 0) {
+                    listRidesCmd = gpsCmd;
+                }
             }
             try {
                 socket = new Socket(currentSession.getHost(), currentSession.getPort());

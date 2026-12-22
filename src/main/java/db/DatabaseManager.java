@@ -68,16 +68,7 @@ public class DatabaseManager {
                         "  is_banned     INTEGER NOT NULL DEFAULT 0," +
                         "  created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')))",
 
-                // 2) Vehicles: one vehicle per driver
-                "CREATE TABLE IF NOT EXISTS vehicles (" +
-                        "  id         INTEGER PRIMARY KEY AUTOINCREMENT," +
-                        "  driver_id  INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE," +
-                        "  plate      TEXT NOT NULL UNIQUE," +
-                        "  model      TEXT," +
-                        "  color      TEXT," +
-                        "  seat_count INTEGER NOT NULL CHECK (seat_count BETWEEN 1 AND 7))",
-
-                // 3) Passenger's "take me to campus" request (destination is always the campus)
+                // 2) Passenger's "take me to campus" request (destination is always the campus)
                 "CREATE TABLE IF NOT EXISTS ride_requests (" +
                         "  id           INTEGER PRIMARY KEY AUTOINCREMENT," +
                         "  passenger_id INTEGER NOT NULL REFERENCES users(id)," +
@@ -89,7 +80,7 @@ public class DatabaseManager {
                         +
                         "  created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime')))",
 
-                // 4) A driver's trip
+                // 3) A driver's trip
                 "CREATE TABLE IF NOT EXISTS rides (" +
                         "  id              INTEGER PRIMARY KEY AUTOINCREMENT," +
                         "  driver_id       INTEGER NOT NULL REFERENCES users(id)," +
@@ -103,7 +94,7 @@ public class DatabaseManager {
                         +
                         "  created_at      TEXT NOT NULL DEFAULT (datetime('now','localtime')))",
 
-                // 5) Invitation / reservation: driver-passenger match, the seat is locked here
+                // 4) Invitation / reservation: driver-passenger match, the seat is locked here
                 "CREATE TABLE IF NOT EXISTS reservations (" +
                         "  id           INTEGER PRIMARY KEY AUTOINCREMENT," +
                         "  ride_id      INTEGER NOT NULL REFERENCES rides(id) ON DELETE CASCADE," +
@@ -115,7 +106,7 @@ public class DatabaseManager {
                         "  created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime'))," +
                         "  UNIQUE (ride_id, passenger_id))",
 
-                // 6) Complaints (for the admin panel later)
+                // 5) Complaints (for the admin panel later)
                 "CREATE TABLE IF NOT EXISTS complaints (" +
                         "  id          INTEGER PRIMARY KEY AUTOINCREMENT," +
                         "  reporter_id INTEGER NOT NULL REFERENCES users(id)," +
@@ -126,7 +117,7 @@ public class DatabaseManager {
                         "  admin_note  TEXT," +
                         "  created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')))",
 
-                // 7) Chat messages (belong to a trip)
+                // 6) Chat messages (belong to a trip)
                 "CREATE TABLE IF NOT EXISTS messages (" +
                         "  id        INTEGER PRIMARY KEY AUTOINCREMENT," +
                         "  ride_id   INTEGER NOT NULL REFERENCES rides(id) ON DELETE CASCADE," +
@@ -134,7 +125,7 @@ public class DatabaseManager {
                         "  content   TEXT NOT NULL," +
                         "  sent_at   TEXT NOT NULL DEFAULT (datetime('now','localtime')))",
 
-                // 8) Live location (existing table, unchanged)
+                // 7) Live location (existing table, unchanged)
                 "CREATE TABLE IF NOT EXISTS driver_locations (" +
                         "  driver_id  TEXT PRIMARY KEY," +
                         "  latitude   REAL NOT NULL," +
@@ -838,64 +829,6 @@ public class DatabaseManager {
             ps.executeUpdate();
         } catch (SQLException e) {
             System.err.println("Save location error: " + e.getMessage());
-        }
-    }
-
-    // ======================= 6) NOT USED YET (old invite flow, kept for later)
-    // =======================
-
-    public synchronized boolean addVehicle(int driverId, String plate, String model, String color, int seatCount) {
-        String sql = "INSERT INTO vehicles (driver_id, plate, model, color, seat_count) VALUES (?, ?, ?, ?, ?)";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setInt(1, driverId);
-            ps.setString(2, plate);
-            ps.setString(3, model);
-            ps.setString(4, color);
-            ps.setInt(5, seatCount);
-            ps.executeUpdate();
-            return true;
-        } catch (SQLException e) {
-            System.err.println("Add vehicle error: " + e.getMessage());
-            return false;
-        }
-    }
-
-    // Passenger says "take me to campus"; returns the new request id (-1 = error)
-    public synchronized int createRideRequest(int passengerId, String originName,
-            double lat, double lon, String wantedTime) {
-        String sql = "INSERT INTO ride_requests (passenger_id, origin_name, origin_lat, origin_lon, wanted_time) " +
-                "VALUES (?, ?, ?, ?, ?)";
-        try (PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
-            ps.setInt(1, passengerId);
-            ps.setString(2, originName);
-            ps.setDouble(3, lat);
-            ps.setDouble(4, lon);
-            ps.setString(5, wantedTime);
-            ps.executeUpdate();
-            try (ResultSet keys = ps.getGeneratedKeys()) {
-                return keys.next() ? keys.getInt(1) : -1;
-            }
-        } catch (SQLException e) {
-            System.err.println("Ride request error: " + e.getMessage());
-            return -1;
-        }
-    }
-
-    // Driver invites a nearby passenger
-    public synchronized boolean invitePassenger(int rideId, int passengerId, Integer requestId) {
-        String sql = "INSERT INTO reservations (ride_id, passenger_id, request_id) VALUES (?, ?, ?)";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setInt(1, rideId);
-            ps.setInt(2, passengerId);
-            if (requestId == null)
-                ps.setNull(3, java.sql.Types.INTEGER);
-            else
-                ps.setInt(3, requestId);
-            ps.executeUpdate();
-            return true;
-        } catch (SQLException e) {
-            System.err.println("Invite error: " + e.getMessage());
-            return false;
         }
     }
 

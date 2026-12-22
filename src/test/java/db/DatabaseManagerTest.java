@@ -4,6 +4,7 @@ import model.User;
 import model.UserRole;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.CleanupMode;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
@@ -14,8 +15,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class DatabaseManagerTest {
 
-    @TempDir
-    Path tempDir; // JUnit creates an empty folder for every test and deletes it afterwards
+    @TempDir(cleanup = CleanupMode.NEVER) // Windows can't delete the open database file
+    Path tempDir; // JUnit creates an empty folder for every test
 
     private DatabaseManager db;
 

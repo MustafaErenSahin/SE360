@@ -350,7 +350,8 @@ public class DatabaseManager {
         } catch (SQLException e) {
             System.err.println("List rides error: " + e.getMessage());
         }
-        if (hasLoc) rides.sort(Comparator.comparingDouble(detours::get));
+        if (hasLoc)
+            rides.sort(Comparator.comparingDouble(detours::get));
         return rides;
     }
 
@@ -493,6 +494,24 @@ public class DatabaseManager {
         }
     }
 
+    // Ids of this driver's planned rides that haven't left yet (used when banning)
+    public synchronized List<Integer> getUpcomingRideIds(int driverId) {
+        List<Integer> ids = new ArrayList<>();
+        String sql = "SELECT id FROM rides WHERE driver_id = ? AND status = 'PLANNED' "
+                + "AND departure_time > " + NOW_SQL;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, driverId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    ids.add(rs.getInt("id"));
+                }
+            }
+        } catch (SQLException e) {
+            System.err.println("Upcoming rides error: " + e.getMessage());
+        }
+        return ids;
+    }
+
     // Who is the driver of this ride? (-1 = ride not found)
     public synchronized int getRideDriverId(int rideId) {
         try (PreparedStatement ps = conn.prepareStatement("SELECT driver_id FROM rides WHERE id = ?")) {
@@ -518,10 +537,11 @@ public class DatabaseManager {
                 + "  (SELECT GROUP_CONCAT(u.id || ':' || u.first_name || ' ' || u.last_name, '/') FROM reservations res "
                 + "     JOIN users u ON u.id = res.passenger_id "
                 + "     WHERE res.ride_id = r.id AND res.status = 'ACCEPTED'), "
-                + "  r.departure_time <= " + NOW_SQL + " AS done " // 1 = already left, 0 = upcoming
+                + "  r.departure_time <= " + NOW_SQL + " AS done, " // 1 = already left, 0 = upcoming
+                + "  r.status AS ride_status "
                 + "FROM rides r "
                 // upcoming rides + rides of the last 7 days (so they can still be reported)
-                + "WHERE r.driver_id = ? AND r.status = 'PLANNED' "
+                + "WHERE r.driver_id = ? AND r.status IN ('PLANNED', 'CANCELLED') "
                 + "  AND r.departure_time > strftime('%Y-%m-%d %H:%M', 'now', 'localtime', '-7 days') "
                 + "ORDER BY r.departure_time";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -530,10 +550,13 @@ public class DatabaseManager {
                 while (rs.next()) {
                     String names = rs.getString(7); // null when there are no passengers
                     double share = rs.getDouble(5) / (rs.getInt(6) + 1.0);
+                    String state = rs.getInt("done") == 1 ? "done" : "upcoming";
+                    if ("CANCELLED".equals(rs.getString("ride_status")))
+                        state = "cancelled";
                     list.add(rs.getInt(1) + "," + rs.getString(2) + "," + rs.getString(3) + ","
                             + rs.getInt(4) + "," + rs.getInt(6) + "," + rs.getDouble(5) + ","
                             + (names == null ? "-" : names) + ","
-                            + (rs.getInt("done") == 1 ? "done" : "upcoming") + ","
+                            + state + ","
                             + String.format(Locale.US, "%.2f", share));
                 }
             }
@@ -548,14 +571,18 @@ public class DatabaseManager {
     public synchronized List<String> getMySeats(int passengerId) {
         List<String> seats = new ArrayList<>();
         String sql = "SELECT r.id, r.origin_name, r.departure_time, r.origin_lat, r.origin_lon, "
-                + "u.first_name, u.last_name, u.student_no, r.total_cost, " // student_no = the driver's key in LOCATIONS
+                + "u.first_name, u.last_name, u.student_no, r.total_cost, " // student_no = driver's key in LOCATIONS
                 + "(SELECT COUNT(*) FROM reservations x WHERE x.ride_id = r.id AND x.status = 'ACCEPTED') AS taken, "
-                + "r.departure_time <= " + NOW_SQL + " AS done " // 1 = already left, 0 = upcoming
+                + "r.departure_time <= " + NOW_SQL + " AS done, " // 1 = already left, 0 = upcoming
+                + "r.status AS ride_status "
                 + "FROM reservations res "
                 + "JOIN rides r ON res.ride_id = r.id "
                 + "JOIN users u ON r.driver_id = u.id "
+                // cancelRide() sets both the ride and its seats to CANCELLED
+                + "WHERE res.passenger_id = ? "
+                + "  AND ((res.status = 'ACCEPTED' AND r.status = 'PLANNED') "
+                + "    OR (res.status = 'CANCELLED' AND r.status = 'CANCELLED')) "
                 // upcoming seats + seats of the last 7 days (so they can still be reported)
-                + "WHERE res.passenger_id = ? AND res.status = 'ACCEPTED' AND r.status = 'PLANNED' "
                 + "  AND r.departure_time > strftime('%Y-%m-%d %H:%M', 'now', 'localtime', '-7 days') "
                 + "ORDER BY r.departure_time";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -570,6 +597,8 @@ public class DatabaseManager {
                     String driverName = rs.getString("first_name") + " " + rs.getString("last_name");
 
                     String state = rs.getInt("done") == 1 ? "done" : "upcoming";
+                    if ("CANCELLED".equals(rs.getString("ride_status")))
+                        state = "cancelled";
                     double share = rs.getDouble("total_cost") / (rs.getInt("taken") + 1.0);
                     seats.add(id + "," + origin + "," + time + "," + lat + "," + lon + "," + driverName + "," + state
                             + "," + rs.getString("student_no") + ","
@@ -669,7 +698,8 @@ public class DatabaseManager {
     // ======================= 4) ADMIN =======================
 
     // Returns every complaint for the admin panel, open ones first, newest first.
-    // Each row: id, reporterName, reportedId, reportedName, rideId, reason, status, createdAt
+    // Each row: id, reporterName, reportedId, reportedName, rideId, reason, status,
+    // createdAt
     public synchronized List<String[]> listComplaints() {
         List<String[]> rows = new ArrayList<>();
         String sql = "SELECT c.id, c.reported_id, c.ride_id, c.reason, c.status, c.created_at, " +
@@ -680,7 +710,7 @@ public class DatabaseManager {
                 "JOIN users t ON t.id = c.reported_id " +
                 "ORDER BY (c.status = 'OPEN') DESC, c.id DESC";
         try (Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery(sql)) {
+                ResultSet rs = st.executeQuery(sql)) {
             while (rs.next()) {
                 String rideId = rs.getString("ride_id");
                 rows.add(new String[] {
@@ -712,6 +742,7 @@ public class DatabaseManager {
             return false;
         }
     }
+
     public synchronized void setBanned(int userId, boolean banned) {
         String sql = "UPDATE users SET is_banned = ? WHERE id = ?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {

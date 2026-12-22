@@ -118,6 +118,7 @@ public class ClientHandler implements Runnable {
             case "RESERVE" -> handleReserve(parts);
             case "MY_RIDES" -> handleMyRides();
             case "MY_SEATS" -> handleMySeats();
+            case "CANCEL_RIDE" -> handleCancelRide(parts);
             // 3) Ride extras
             case "REPORT" -> handleReport(message);
             case "CHAT" -> handleChat(message);
@@ -260,7 +261,7 @@ public class ClientHandler implements Runnable {
             return;
         }
         if (departure.toLocalDate().isAfter(LocalDate.now().plusDays(MAX_DAYS_AHEAD))) {
-            send("RIDE_FAIL|You can post rides only for today or tomorrow");
+            send("RIDE_FAIL|You can post rides only for seven days");
             return;
         }
         String time = departure.format(TIME_FORMAT); // same format every time
@@ -302,7 +303,8 @@ public class ClientHandler implements Runnable {
                         me, Double.parseDouble(parts[1]), Double.parseDouble(parts[2]))));
                 return;
             }
-        } catch (NumberFormatException ignored) {}
+        } catch (NumberFormatException ignored) {
+        }
         send("RIDES|" + String.join(";", server.getOpenRides(me, null, null)));
     }
 
@@ -351,6 +353,31 @@ public class ClientHandler implements Runnable {
             return;
         }
         send("MY_SEATS|" + String.join(";", server.getMySeats(user.id())));
+    }
+
+    // CANCEL_RIDE|rideId (drivers only, their own upcoming rides)
+    private void handleCancelRide(String[] parts) {
+        if (user == null || user.role() != UserRole.DRIVER) {
+            send("CANCEL_FAIL|Only drivers can cancel rides");
+            return;
+        }
+        if (parts.length != 2) {
+            send("CANCEL_FAIL|Invalid request");
+            return;
+        }
+        int rideId;
+        try {
+            rideId = Integer.parseInt(parts[1].trim());
+        } catch (NumberFormatException ex) {
+            send("CANCEL_FAIL|Invalid ride");
+            return;
+        }
+        if (server.cancelRide(rideId, user.id())) {
+            send("CANCEL_OK");
+            System.out.println("Ride #" + rideId + " cancelled by " + user.fullName());
+        } else {
+            send("CANCEL_FAIL|You can only cancel your own rides that haven't left yet");
+        }
     }
 
     // ==================== 3) Ride extras: report and chat ====================
@@ -507,7 +534,8 @@ public class ClientHandler implements Runnable {
         send(server.buildStatsMessage());
     }
 
-    // ADMIN_COMPLAINTS -> COMPLAINTS|id,reporter,reportedId,reported,rideId,reason,status,date;...
+    // ADMIN_COMPLAINTS ->
+    // COMPLAINTS|id,reporter,reportedId,reported,rideId,reason,status,date;...
     private void handleAdminComplaints() {
         if (!isAdmin()) {
             send("ERROR|Admins only");
@@ -531,7 +559,8 @@ public class ClientHandler implements Runnable {
         return s == null ? "" : s.replaceAll("[|;,\\r\\n]", " ");
     }
 
-    // ADMIN_RESOLVE|complaintId|RESOLVED or REJECTED -> RESOLVE_OK|complaintId|status
+    // ADMIN_RESOLVE|complaintId|RESOLVED or REJECTED ->
+    // RESOLVE_OK|complaintId|status
     private void handleAdminResolve(String[] parts) {
         if (!isAdmin()) {
             send("ERROR|Admins only");

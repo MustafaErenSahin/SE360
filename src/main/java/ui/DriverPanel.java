@@ -273,7 +273,7 @@ public class DriverPanel extends JPanel {
         JScrollPane scroll = new JScrollPane(myRidesList);
         scroll.setBorder(BorderFactory.createTitledBorder("My rides"));
 
-        JButton reportBtn = new JButton("Report a passenger");
+        JButton reportBtn = new JButton("Report");
         reportBtn.addActionListener(e -> reportPassenger());
 
         // Chat: open the chat window of the selected ride
@@ -289,8 +289,13 @@ public class DriverPanel extends JPanel {
             chatFor(rideId, f[1] + " " + f[2]).setVisible(true);
         });
 
-        JPanel buttons = new JPanel(new java.awt.GridLayout(1, 2, 5, 0));
+        JButton cancelBtn = new JButton("Cancel");
+        cancelBtn.setToolTipText("Cancel the selected ride");
+        cancelBtn.addActionListener(e -> cancelRide());
+
+        JPanel buttons = new JPanel(new java.awt.GridLayout(1, 3, 5, 0));
         buttons.add(chatBtn);
+        buttons.add(cancelBtn);
         buttons.add(reportBtn);
 
         JPanel panel = new JPanel(new BorderLayout());
@@ -317,6 +322,27 @@ public class DriverPanel extends JPanel {
             chats.put(rideId, w);
         }
         return w;
+    }
+
+    // Driver cancels the selected ride (after a yes/no question)
+    private void cancelRide() {
+        int i = myRidesList.getSelectedIndex();
+        if (out == null || i < 0 || i >= myRidesData.size()) {
+            showRideMessage("Select a ride first", ERROR);
+            return;
+        }
+        String[] f = myRidesData.get(i).split(",", -1);
+        // f[7] = "done" if the ride already left
+        if (f.length > 7 && "done".equals(f[7])) {
+            showRideMessage("This ride has already left", ERROR);
+            return;
+        }
+        int answer = JOptionPane.showConfirmDialog(this,
+                "Cancel the ride from " + f[1] + " at " + f[2] + "?\nPassengers will be told.",
+                "Cancel ride", JOptionPane.YES_NO_OPTION);
+        if (answer == JOptionPane.YES_OPTION) {
+            out.println("CANCEL_RIDE|" + f[0]);
+        }
     }
 
     // Driver picks a ride, then one of its passengers, then writes a reason
@@ -539,6 +565,12 @@ public class DriverPanel extends JPanel {
                 }
                 if (selected >= 0 && selected < myRidesModel.size())
                     myRidesList.setSelectedIndex(selected);
+            } else if ("CANCEL_OK".equals(line)) {
+                showRideMessage("Ride cancelled", SUCCESS);
+                out.println("MY_RIDES"); // the ride disappears from the list
+            } else if (line.startsWith("CANCEL_FAIL")) {
+                String[] f = line.split("\\|", 2); // CANCEL_FAIL|reason
+                showRideMessage(f.length == 2 ? f[1] : "Cancel failed", ERROR);
             } else if ("REPORT_OK".equals(line)) {
                 showRideMessage("Report sent to admin", SUCCESS);
             } else if (line.startsWith("REPORT_FAIL")) {
@@ -592,10 +624,17 @@ public class DriverPanel extends JPanel {
         } catch (Exception ignored) {
         }
 
+        // Cancelled rides stay in the list, but without seats and price
+        if (f.length > 7 && "cancelled".equals(f[7]))
+            return "<html><div style='padding:4px'>"
+                    + "<font color='#c82333'><b>[CANCELLED]</b></font> <b>" + f[1] + "</b><br>"
+                    + "<font color='#6c757d'>" + when + "</font>"
+                    + "</div></html>";
+
         int free = Integer.parseInt(f[3]);
         int taken = Integer.parseInt(f[4]);
-        // "5:Mehmet Kaya/6:Zeynep Demir" -> "Mehmet Kaya, Zeynep Demir" (ids are only
-        // for reporting)
+        // "5:Mehmet Kaya/6:Zeynep Demir" -> "Mehmet Kaya, Zeynep Demir"
+        // (ids are only for reporting)
         String names = "No passengers yet";
         if (!"-".equals(f[6])) {
             List<String> list = new ArrayList<>();

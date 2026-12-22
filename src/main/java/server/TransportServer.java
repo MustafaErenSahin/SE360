@@ -159,6 +159,18 @@ public class TransportServer {
         return db.getRideDriverId(rideId);
     }
 
+    // Cancels the ride and tells every passenger who had a seat (if online)
+    public boolean cancelRide(int rideId, int driverId) {
+        List<Integer> seatOwners = db.cancelRide(rideId, driverId);
+        if (seatOwners == null) { // not this driver's ride, or it already left
+            return false;
+        }
+        for (int passengerId : seatOwners) {
+            sendToUser(passengerId, "RIDE_CANCELLED|" + rideId); // their lists refresh
+        }
+        return true;
+    }
+
     // ==================== 3) Ride extras: report and chat ====================
 
     public boolean hasSeatOn(int passengerId, int rideId) {
@@ -204,6 +216,9 @@ public class TransportServer {
             ClientHandler h = onlineUsers.remove(userId);
             if (h != null) {
                 h.kick("Your account has been banned");
+            }
+            for (int rideId : db.getUpcomingRideIds(userId)) {
+                cancelRide(rideId, userId);
             }
         }
     }

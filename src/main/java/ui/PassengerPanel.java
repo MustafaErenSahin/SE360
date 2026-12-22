@@ -313,8 +313,8 @@ public class PassengerPanel extends JPanel {
         if (line.startsWith("BANNED")) {
             String[] f = line.split("\\|", 2);
             String reason = f.length == 2 ? f[1] : "Your account has been banned";
-            SwingUtilities.invokeLater(() ->
-                    JOptionPane.showMessageDialog(this, reason, "Banned", JOptionPane.ERROR_MESSAGE));
+            SwingUtilities.invokeLater(
+                    () -> JOptionPane.showMessageDialog(this, reason, "Banned", JOptionPane.ERROR_MESSAGE));
             return;
         }
         if ("RESERVE_OK".equals(line)) {
@@ -464,7 +464,9 @@ public class PassengerPanel extends JPanel {
     private String seatLabel(String entry) {
         String[] f = entry.split(",");
         // f[0]=id f[1]=origin f[2]=time f[3]=lat f[4]=lon f[5]=driver
-        // f[6]=done/upcoming f[7]=driverKey f[8]=costShare
+        // f[6]=done/upcoming/cancelled f[7]=driverKey f[8]=costShare
+        if (f.length > 6 && "cancelled".equals(f[6]))
+            return "[CANCELLED] " + f[1] + " – " + f[2] + " – " + f[5]; // no price, no ETA
         boolean done = f.length > 6 && "done".equals(f[6]);
         String text = (done ? "[DONE] " : "") + f[1] + " – " + f[2] + " – " + f[5]
                 + (f.length > 8 ? " | " + f[8] + " TL" : "");
